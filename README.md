@@ -15,7 +15,7 @@ O **Foco** é instalado junto e abre como um programa separado.
 - A gravação pode ir direto para o Reels Studio, para cortar e pôr legenda.
 
 ## Como instalar
-Baixe `Instalar Reels Studio.exe` em **Releases** e abra. Ele instala tudo e abre o programa no final.
+Baixe `Instalar-Reels-Studio.exe` em **Releases** e abra. Ele instala tudo e abre o programa no final.
 Precisa de Windows 10 ou 11 de 64 bits e internet na primeira vez, para baixar a IA do roteiro (1,5 GB).
 
 ## Pastas
