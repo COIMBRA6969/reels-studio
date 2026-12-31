@@ -1,4 +1,4 @@
-# Reels Studio
+# Reels Studio + Foco (gravador de tela)
 
 Editor de Reels e de fotos para Windows, feito para quem nunca editou. Funciona no próprio computador e é grátis.
 
@@ -7,7 +7,12 @@ Editor de Reels e de fotos para Windows, feito para quem nunca editou. Funciona 
 - **Cortar vídeo**: linha do tempo, legendas, transições, figurinhas, bip em palavrão e cortes automáticos de vídeo longo.
 - **Foto**: filtros, ajuste separado de pessoa e fundo, letras, montagens e modelos (prontos, do zero ou copiados de um link ou print).
 - **Roteiro, legenda do post com hashtags e calendário de postagem.**
-- **Foco**: gravador de tela, instalado junto.
+
+## Vem com gravador de tela: Foco
+O **Foco** é instalado junto e abre como um programa separado.
+- Grava a tela inteira, uma janela ou só uma área.
+- Grava o som do computador, o microfone e a câmera, se você quiser.
+- A gravação pode ir direto para o Reels Studio, para cortar e pôr legenda.
 
 ## Como instalar
 Baixe `Instalar Reels Studio.exe` em **Releases** e abra. Ele instala tudo e abre o programa no final.
