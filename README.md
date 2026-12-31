@@ -6,6 +6,7 @@ Editor de Reels e de fotos para Windows, feito para quem nunca editou. Funciona 
 - **Copiar o estilo de um Reel**: letra, cortes e ritmo de um vídeo de referência.
 - **Cortar vídeo**: linha do tempo, legendas, transições, figurinhas, bip em palavrão e cortes automáticos de vídeo longo.
 - **Foto**: filtros, ajuste separado de pessoa e fundo, letras, montagens e modelos (prontos, do zero ou copiados de um link ou print).
+- **Onde salvar**: você escolhe a pasta dos vídeos e a das fotos.
 - **Roteiro, legenda do post com hashtags e calendário de postagem.**
 
 ## Vem com gravador de tela: Foco

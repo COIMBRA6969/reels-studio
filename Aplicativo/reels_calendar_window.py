@@ -16,11 +16,11 @@ from tkinter import font as tkfont, messagebox, ttk
 from PIL import Image, ImageDraw, ImageOps
 
 import reels_calendar as engine
+import reels_places
 import reels_sheet
 import reels_theme as theme
 
 VIDEOS = {".mp4", ".mov", ".mkv", ".webm"}
-FOLDERS = ("Prontos", "Cortados")
 NO_VIDEO = "Nenhum vídeo"
 REPEATS = ("Não repetir",) + tuple(f"{n} semanas seguidas" for n in (2, 3, 4, 6, 8, 12))
 TASK_FAILED = "Não consegui criar o aviso do Windows. Com o programa aberto eu ainda aviso."
@@ -44,11 +44,9 @@ def day_title(day: date) -> str:
 def videos(root) -> dict[str, Path]:
     """Vídeos de Prontos e de Cortados, o mais novo primeiro: {nome na lista: arquivo}."""
     found = []
-    for folder in FOLDERS:
+    for folder, path in reels_places.all_videos(root):
         try:
-            for path in (Path(root) / folder).iterdir():
-                if path.suffix.casefold() in VIDEOS and path.is_file():
-                    found.append((path.stat().st_mtime, f"{path.name}  ({folder})", path))
+            found.append((path.stat().st_mtime, f"{path.name}  ({folder})", path))
         except OSError:
             pass
     return {label: path for _, label, path in sorted(found, reverse=True)}

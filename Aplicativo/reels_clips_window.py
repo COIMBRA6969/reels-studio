@@ -16,6 +16,7 @@ from PIL import Image, ImageTk
 import reels_clips as clips
 import reels_cut
 import reels_cut_extra as extra
+import reels_places
 import reels_sheet
 import reels_theme as theme
 
@@ -505,13 +506,15 @@ class ClipsWindow:
 
     def saved_all(self, result) -> None:
         self.words, made = result
-        self.status.set(f"Pronto: {len(made)} {'vídeo salvo' if len(made) == 1 else 'vídeos salvos'} em Cortados.")
+        self.status.set(f"Pronto: {len(made)} {'vídeo salvo' if len(made) == 1 else 'vídeos salvos'} em {reels_places.said(self.studio.root, made[0]) if made else 'Cortados'}.")
         self.draw()
 
     def open_folder(self) -> None:
         import os
 
-        os.startfile(Path(self.studio.root) / "Cortados")
+        folder = reels_places.videos(self.studio.root, "Cortados")
+        folder.mkdir(exist_ok=True)
+        os.startfile(folder)
 
     def open_in_cut(self, clip) -> None:
         cutter = self.cutter

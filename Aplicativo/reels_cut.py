@@ -37,6 +37,7 @@ import reels_cut_layers as layers
 import reels_denoise
 import reels_formats
 import reels_photo_edit
+import reels_places
 import reels_prefs
 import reels_stickers as stickers
 
@@ -182,7 +183,7 @@ def _facts(root: Path, path: Path) -> dict:
 
 def _save(root: Path, source: Path, ending: str, build) -> Path:
     """Build in a temporary folder, then copy to a free name in Cortados."""
-    folder, scratch = Path(root) / "Cortados", Path(root) / "Temp"
+    folder, scratch = reels_places.videos(root, "Cortados"), Path(root) / "Temp"
     folder.mkdir(exist_ok=True)
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="corte_", dir=scratch) as work:
@@ -296,13 +297,14 @@ def prepare(root: Path, path: Path, report=lambda text: None, progress=None) -> 
     if seconds < SHORTEST:
         raise CutError("Essa gravação está vazia ou incompleta.")
     # The same recording opened again uses the copy converted before.
-    ready = Path(root) / "Cortados" / f"{path.stem[:120]}.mp4"
-    try:
-        if (ready.is_file() and ready.resolve() != path.resolve() and ready.stat().st_mtime >= path.stat().st_mtime
-                and abs(_facts(root, ready)["seconds"] - seconds) < 0.3):
-            return ready
-    except (OSError, CompareError):
-        pass
+    for folder in dict.fromkeys((reels_places.videos(root, "Cortados"), Path(root) / "Cortados")):
+        ready = folder / f"{path.stem[:120]}.mp4"
+        try:
+            if (ready.is_file() and ready.resolve() != path.resolve() and ready.stat().st_mtime >= path.stat().st_mtime
+                    and abs(_facts(root, ready)["seconds"] - seconds) < 0.3):
+                return ready
+        except (OSError, CompareError):
+            pass
 
     def build(made):
         chain = f"{color_conversion(str(encoder), facts['video'], path.name)},fps={facts['rate']},{EVEN},format=yuv420p"
@@ -1080,7 +1082,7 @@ def save_frame(root: Path, path: Path, position: float, look: Look = Look(), mom
         if spoken:
             image = layers.over(image, spoken, look.caption_style)
         image.save(picture, "JPEG", quality=95, subsampling=0)
-    folder = root / "Fotos"
+    folder = reels_places.photos(root, "Fotos")
     number = 1
     try:
         folder.mkdir(exist_ok=True)

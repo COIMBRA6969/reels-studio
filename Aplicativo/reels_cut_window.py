@@ -39,6 +39,7 @@ from reels_cut_studio import Extras
 from reels_cut_tools import NO_POST, Tools
 import reels_formats
 import reels_photo_edit
+import reels_places
 import reels_preview
 import reels_stickers as stickers
 import reels_sheet
@@ -151,7 +152,7 @@ class RecordingList(tk.Frame):
             self.refresh()
 
     def found(self) -> list:
-        folders = [reels_cut.downloads_folder()]
+        folders = [reels_cut.downloads_folder(), *reels_places.recorded(self.studio.root)]
         extra = extra_folder(self.studio.root)
         if extra is not None:
             folders.append(extra)
@@ -992,7 +993,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
                         self.set_music(value)
                         self.status.set("Música escolhida. Ela entra quando você salvar.")
                     elif job == "photo":
-                        self.status.set(f"Foto salva em Fotos: {value.name}")
+                        self.status.set(f"Foto salva em {reels_places.said(self.studio.root, value)}: {value.name}")
                     else:
                         self.finished(*value)
                     self.sync()
@@ -1012,21 +1013,22 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         self.saved, self.dirty = self.saved_all[0], False
         if not problems:
             self.finish_draft()
+        place = reels_places.said(self.studio.root, self.saved_all[0])
         if kind == "parts":
-            names = (f"{len(value)} parte em Cortados: {value[0].name}" if len(value) == 1 else
-                     f"{len(value)} partes em Cortados, de {value[0].name} a {value[-1].name}")
+            names = (f"{len(value)} parte em {place}: {value[0].name}" if len(value) == 1 else
+                     f"{len(value)} partes em {place}, de {value[0].name} a {value[-1].name}")
             if problems:
                 self.status_label.configure(fg=theme.ERROR)
                 self.status.set(f"⚠ Salvei {names}, mas {problems[0]}. Assista antes de usar.")
             else:
                 self.status.set(f"Conferido: está tudo certo. Salvei {names}.")
         elif problems is None:
-            self.status.set(f"Salvo em Cortados: {value.name}. Não consegui conferir: assista antes de usar.")
+            self.status.set(f"Salvo em {place}: {value.name}. Não consegui conferir: assista antes de usar.")
         elif problems:
             self.status_label.configure(fg=theme.ERROR)
-            self.status.set(f"⚠ Salvo em Cortados: {value.name}, mas {problems[0]}. Assista antes de usar.")
+            self.status.set(f"⚠ Salvo em {place}: {value.name}, mas {problems[0]}. Assista antes de usar.")
         else:
-            self.status.set(f"Conferido: está tudo certo. Salvo em Cortados: {value.name}")
+            self.status.set(f"Conferido: está tudo certo. Salvo em {place}: {value.name}")
 
     def fail(self, message: str) -> None:
         self.status_label.configure(fg=theme.ERROR)

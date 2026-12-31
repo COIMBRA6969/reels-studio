@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import tempfile
 from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import reels_logo
 import reels_overlay
+import reels_places
 import reels_prefs
 import reels_theme as theme
 from reels_caption_options import COLOR_CHOICES, FONT_CHOICES, POSITION_CHOICES, SIZE_CHOICES, CaptionOptions
@@ -20,7 +22,7 @@ SWITCHES = ("match_caption_style", "review_captions", "highlight", "normalize", 
 TRANSITION_NAMES = dict(zip(reels_prefs.TRANSITIONS,
                             ("Automática", "Seca", "Suave", "Escurecer", "Clarear", "Deslizar", "Zoom")))
 LIGHT = (("auto", "Automático"), ("ligado", "Ligado"), ("desligado", "Desligado"))
-SECTIONS = (("video", "Vídeo e som"), ("caption", "Legendas"), ("machine", "Computador"), ("help", "Ajuda"))
+SECTIONS = (("video", "Vídeo e som"), ("caption", "Legendas"), ("places", "Onde salvar"), ("machine", "Computador"), ("help", "Ajuda"))
 FRAMINGS = (("auto", "Automático", "Segue o formato da referência."),
             ("cover", "Preencher a tela", "A imagem ocupa tudo. As bordas podem ser cortadas."),
             ("fit", "Mostrar a cena inteira", "Põe um fundo desfocado em volta."),
@@ -180,6 +182,22 @@ class SettingsPage:
             side="right", padx=(0, px(6)))
         self.copy_text = tk.StringVar(master=studio.window)
         studio.flow(card, variable=self.copy_text).pack(fill="x")
+
+        self.place_texts, self.place_backs = {}, {}
+        for side, kind, title, detail in ((grids["places"][0], "videos", "Vídeos", "Reels prontos, vídeos cortados e pedaços separados."),
+                                          (grids["places"][1], "fotos", "Fotos", "Fotos editadas, modelos e fotos tiradas de um vídeo.")):
+            card = self.card(side, title, first=True)
+            studio.flow(card, detail).pack(fill="x", pady=(0, px(8)))
+            text = self.place_texts[kind] = tk.StringVar(master=studio.window)
+            studio.flow(card, variable=text, color=theme.TEXT).pack(fill="x", pady=(0, px(10)))
+            row = tk.Frame(card, bg=theme.CARD)
+            row.pack(fill="x")
+            self.control(studio.button(row, "Trocar pasta", lambda name=kind: self.place_choose(name), style="Compact.TButton")).pack(side="left")
+            studio.button(row, "Abrir", lambda name=kind: self.place_open(name), style="Compact.TButton").pack(side="left", padx=px(6))
+            self.place_backs[kind] = self.control(studio.button(row, "Voltar à pasta do app", lambda name=kind: self.place_set(name, ""),
+                                                                style="Compact.TButton"))
+        self.place_note = tk.StringVar(master=studio.window)
+        studio.flow(grids["places"][0], variable=self.place_note, bg=theme.BG).pack(fill="x", pady=(px(10), 0))
 
         left, right = grids["machine"]
         card = self.card(left, "Computador fraco", first=True)
@@ -359,12 +377,52 @@ class SettingsPage:
                                        mustexist=True)
         if not name:
             return
-        if Path(name).resolve() == (self.studio.root / "Prontos").resolve():
+        if Path(name).resolve() == reels_places.videos(self.studio.root).resolve():
             messagebox.showinfo("Cópia dos vídeos", "Essa é a própria pasta de Meus Reels. Escolha outra.",
                                 parent=self.studio.window)
             return
         self.put("copia_pasta", str(Path(name)))
         self.load_prefs()
+
+    def place_choose(self, kind: str) -> None:
+        name = filedialog.askdirectory(parent=self.studio.window, mustexist=True, initialdir=str(self.place_of(kind)),
+                                       title="Onde salvar os vídeos" if kind == "videos" else "Onde salvar as fotos")
+        if not name:
+            return
+        try:  # confere agora, e não depois de editar
+            with tempfile.TemporaryFile(dir=name):
+                pass
+        except OSError:
+            messagebox.showinfo("Onde salvar", "Não consigo salvar nessa pasta. Escolha outra.", parent=self.studio.window)
+            return
+        self.place_set(kind, str(Path(name)))
+
+    def place_of(self, kind: str) -> Path:
+        folder = (reels_places.videos if kind == "videos" else reels_places.photos)(self.studio.root)
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def place_open(self, kind: str) -> None:
+        self.studio.open(self.place_of(kind))
+
+    def place_set(self, kind: str, folder: str) -> None:
+        if not reels_places.choose(self.studio.root, kind, folder):
+            messagebox.showinfo("Onde salvar", "Não consegui guardar essa opção.", parent=self.studio.window)
+        self.place_show()
+
+    def place_show(self) -> None:
+        root = self.studio.root
+        chosen = reels_places.chosen(root)
+        for kind, text in self.place_texts.items():
+            missing = chosen[kind] and not Path(chosen[kind]).is_dir()
+            text.set(f"Não achei {chosen[kind]}. Enquanto isso, salvo na pasta do app." if missing else
+                     str((reels_places.videos if kind == "videos" else reels_places.photos)(root)))
+            self.place_backs[kind].pack_forget()
+            if chosen[kind]:
+                self.place_backs[kind].pack(side="left")
+        self.place_note.set("Você escolheu a mesma pasta para os dois: separei em Vídeos e Fotos dentro dela." if reels_places.same(*chosen.values()) and
+                            Path(chosen["videos"]).is_dir() else
+                            "Vale para o que você salvar daqui para a frente. O que já existe fica onde está.")
 
     def copy_clear(self) -> None:
         self.put("copia_pasta", "")
@@ -376,6 +434,7 @@ class SettingsPage:
         for variable, name in ((self.sound, "aviso_som"), (self.open_ready, "abrir_pronto"), (self.light, "modo_leve"),
                                (self.letters, "letras")):
             variable.set(reels_prefs.get(root, name))
+        self.place_show()
         folder = reels_prefs.get(root, "copia_pasta")
         if not folder:
             self.copy_text.set("Nenhuma pasta escolhida.")
@@ -383,6 +442,9 @@ class SettingsPage:
             self.copy_text.set(folder if Path(folder).is_dir() else f"Pasta não encontrada: {folder}")
 
     def open_folder(self, name: str) -> None:
+        if name == "Prontos":
+            self.place_open("videos")
+            return
         folder = self.studio.root / name
         folder.mkdir(exist_ok=True)
         self.studio.open(folder)
@@ -403,7 +465,8 @@ class SettingsPage:
     def measure(self) -> None:
         root = self.studio.root
         for size, folders in self.sizes.values():
-            self.background(lambda paths=folders: reels_prefs.size_of(*(root / name for name in paths)),
+            self.background(lambda paths=folders: sum(path.stat().st_size for path in reels_places.ready(root)) if paths == ("Prontos",)
+                            else reels_prefs.size_of(*(root / name for name in paths)),
                             lambda total, variable=size: variable.set(reels_prefs.readable(total)))
 
     def clean(self) -> None:
@@ -435,12 +498,13 @@ class SettingsPage:
 
     def factory_reset(self) -> None:
         if not messagebox.askyesno("Voltar ao padrão", "Voltar todas as configurações ao padrão?\n\n"
-                                   "A sua logo e os seus vídeos ficam.", default="no", parent=self.studio.window):
+                                   "A sua logo, os seus vídeos e as suas fotos ficam.", default="no", parent=self.studio.window):
             return
         for name, value in self.factory.items():
             getattr(self.studio, name).set(value)
         self.studio.caption_options = CaptionOptions()
-        reels_prefs.write_all(self.studio.root, {})
+        reels_places.choose(self.studio.root, "videos", "")  # lembra a pasta antiga, para os vídeos não sumirem da lista
+        reels_prefs.write_all(self.studio.root, {reels_places.OLD: reels_prefs.get(self.studio.root, reels_places.OLD)})
         self.studio.save_small, self.studio.save_quality = False, "alta"
         self.studio.post_choice.set("Instagram: Reels")
         self.studio.choose_post()

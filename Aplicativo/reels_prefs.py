@@ -17,6 +17,9 @@ PREFS = {
     "formato": ("", None),                # formato de postagem mais usado (título de reels_formats)
     "aviso_som": (False, (False, True)),
     "abrir_pronto": (False, (False, True)),
+    "pasta_videos": ("", None),           # onde salvar; vazia = a pasta do app (reels_places)
+    "pasta_fotos": ("", None),
+    "pastas_antigas": ("", None),         # separadas por |
     "copia_pasta": ("", None),            # pasta para uma cópia dos prontos; vazia = não copiar
     "modo_leve": ("auto", ("auto", "ligado", "desligado")),
     "foto_formato": ("jpg", ("jpg", "png")),  # antigo: agora a pergunta aparece ao salvar
@@ -252,6 +255,11 @@ def check_up(root) -> list[tuple[bool, str]]:
         except OSError:
             blocked.append(name)
     say(not blocked, "Pastas do app: dá para gravar.", f"Não consigo gravar em: {', '.join(blocked)}.")
+    for name, title in (("pasta_videos", "vídeos"), ("pasta_fotos", "fotos")):
+        chosen = get(root, name)
+        if chosen:
+            say(Path(chosen).is_dir(), f"Pasta dos {title}: encontrada." if title == "vídeos" else "Pasta das fotos: encontrada.",
+                f"A pasta escolhida para {title} não foi encontrada: estou salvando na pasta do app.")
     copies = get(root, "copia_pasta")
     if copies:
         say(Path(copies).is_dir(), "Pasta da cópia: encontrada.", "A pasta da cópia não foi encontrada.")

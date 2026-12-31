@@ -36,6 +36,8 @@ import uuid
 import numpy as np
 from PIL import Image
 
+import reels_places
+
 ROOT = Path(__file__).resolve().parent.parent
 RATE = 48000
 PREFIX = "foco_Foco-"
@@ -649,6 +651,14 @@ def new_name() -> str:
     return f"Foco-{secrets.token_hex(3)}-{now:%Y-%m-%dT%H-%M-%S}-{now.microsecond // 1000:03}Z"
 
 
+PLACES = {"videos": "", "fotos": ""}  # pastas escolhidas em Ajustes; vazia = Downloads
+
+
+def place(kind: str = "videos") -> Path:
+    """Onde salvar. A mesma pasta para os dois é separada em Vídeos e Fotos."""
+    return reels_places.pick(kind, PLACES, downloads())
+
+
 def downloads() -> Path:
     # A mesma conta de reels_cut.downloads_folder, sem carregar o editor inteiro.
     answer = c_wchar_p()
@@ -662,14 +672,15 @@ def downloads() -> Path:
 
 
 def recordings(amount: int) -> list[tuple[Path, float]]:
-    """As gravações mais novas da pasta Downloads, com a hora de cada uma."""
-    found = [(path, path.stat().st_mtime) for path in downloads().glob("Foco-*") if path.suffix.lower() in (".mp4", ".mkv", ".webm")]
+    """As gravações mais novas, com a hora de cada uma."""
+    base = Path(PLACES["videos"]) if PLACES["videos"] else downloads()
+    found = [(path, path.stat().st_mtime) for folder in dict.fromkeys((downloads(), base, place())) for path in folder.glob("Foco-*") if path.suffix.lower() in (".mp4", ".mkv", ".webm")]
     return sorted(found, key=lambda item: item[1], reverse=True)[:amount]
 
 
 def snapshot(root: Path, source: Source, *, cursor: bool = False, folder: Path | None = None) -> Path:
-    """Foto da tela em PNG, na mesma pasta dos vídeos."""
-    target = (folder or downloads()) / f"{new_name()}.png"
+    """Foto da tela em PNG, na pasta das fotos."""
+    target = (folder or place("fotos")) / f"{new_name()}.png"
     for spare in (False, True):
         try:
             _call(capture_command(root, source, Options(cursor=cursor), target, spare=spare, frames=1), timeout=15)
@@ -1254,12 +1265,12 @@ def finish(root: Path, folder: Path, report=lambda part, text: None, *, target: 
     pieces = _pieces(root, folder, data)
     seconds = sum(piece.seconds for piece in pieces)
     sound, peaks, short = _mix(folder, pieces)
-    place = Path(target) if target else downloads()
-    place.mkdir(parents=True, exist_ok=True)
+    where = Path(target) if target else place()
+    where.mkdir(parents=True, exist_ok=True)
     need = sum(piece.video.stat().st_size for piece in pieces)
-    if shutil.disk_usage(place).free < need * 1.3 + (200 << 20):
+    if shutil.disk_usage(where).free < need * 1.3 + (200 << 20):
         raise FocoError("Falta espaço para salvar o vídeo. Apague algumas coisas e tente de novo. A gravação está guardada.")
-    partial = place / f"{name}.mp4.parcial"
+    partial = where / f"{name}.mp4.parcial"
     audio = ["-f", "s16le", "-ar", RATE, "-ac", 2, "-i", sound] if sound else []
     voice = ["-map", "1:a:0", "-c:a", "aac", "-b:a", "192k"] if sound else []
     ending = [*voice, "-t", f"{seconds:.3f}", "-map_metadata", "-1", "-movflags", "+faststart", "-f", "mp4", "-y", partial]
@@ -1298,9 +1309,9 @@ def finish(root: Path, folder: Path, report=lambda part, text: None, *, target: 
                           max(0.0, piece.begin + piece.seconds - piece.camera[1] - piece.camera[2]) for piece in pieces)
             checks.append(Check(missing < 1, "Sua câmera apareceu o tempo todo." if missing < 1 else
                                 "Sua câmera não apareceu no vídeo." if missing > seconds - 1 else "Sua câmera não apareceu em uma parte do vídeo."))
-        final = place / f"{name}.mp4"
+        final = where / f"{name}.mp4"
         if final.exists():  # recuperação interrompida logo depois de salvar
-            final = place / f"{name} (2).mp4"
+            final = where / f"{name} (2).mp4"
         os.rename(partial, final)
     except BaseException:
         partial.unlink(missing_ok=True)

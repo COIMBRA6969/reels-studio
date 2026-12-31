@@ -27,6 +27,7 @@ from reels_photo_edit import FILTERS, FONTS, HUES, Background, Border, Edits, Li
 from reels_formats import POSTS, titles
 from reels_photos import PHOTO_SUFFIXES, read_photo
 from reels_stickers import EMOJIS, KINDS, MAX_STICKERS, Sticker, box_of, drawn, missing, picture_ok, touched
+import reels_places
 import reels_prefs
 import reels_sheet
 import reels_theme as theme
@@ -457,7 +458,7 @@ class PhotoPage:
         self.segment(panel, {"ia": "IA em cada uma", "igual": "Igual a esta"}, self.many_way, lambda: None, 2)
         self.many_button = self.studio.button(panel, "Escolher as fotos", self.pick_many, style="Bg.TButton")
         self.many_button.pack(fill="x", pady=(px(6), 0))
-        self.studio.flow(panel, "Salva todas prontas em Fotos, pasta Editadas. Igual a esta copia o filtro, os ajustes e o "
+        self.studio.flow(panel, "Salva todas prontas de uma vez. Igual a esta copia o filtro, os ajustes e o "
                                 "formato.", bg=theme.BG).pack(fill="x", pady=(px(4), 0))
 
     def draw_retouch(self, panel) -> None:
@@ -1400,7 +1401,7 @@ class PhotoPage:
     def save_as(self, chosen: dict, size: tuple[int, int]) -> None:
         if not self.ready():
             return
-        state, folder, stem = self.state, self.studio.root / "Fotos" / "Editadas", self.source.stem
+        state, folder, stem = self.state, reels_places.photos(self.studio.root), self.source.stem
 
         def work(report, progress):
             made = self.result(state, exact=chosen["tamanho"] == "rede")
@@ -1491,7 +1492,7 @@ class PhotoPage:
         elif job == "save":
             self.saved, self.dirty, self.last_edits = value, False, self.state.edits
             self.keep_soon()
-            self.status.set(f"Salva em Fotos, pasta Editadas: {value.name}")
+            self.status.set(f"Salva em {reels_places.said(self.studio.root, value)}: {value.name}")
         elif job == "enhance":
             before = self.state.base.size
             self.change(value, "qualidade")
@@ -1523,7 +1524,7 @@ class PhotoPage:
             if not saved:
                 self.fail("Nenhuma foto foi salva." + (f" Não consegui abrir {wrong[0]}." if wrong else ""))
                 return
-            text = f"Pronto: {len(saved)} de {total} fotos salvas em Fotos, pasta Editadas."
+            text = f"Pronto: {len(saved)} de {total} fotos salvas em {reels_places.said(self.studio.root, saved[0])}."
             self.status.set(text + (f" Não consegui: {', '.join(wrong[:3])}." if wrong else ""))
             self.studio.open(saved[0].parent)
         elif job == "filters":
@@ -1627,7 +1628,7 @@ class PhotoPage:
     def edit_many(self, paths: list[Path], same: bool) -> None:
         # Luz e centro do corte são desta foto; nas outras, cairiam no lugar errado.
         model = replace(self.state.edits, lights=(), x=.5, y=.5, turns=0, flip=False, angle=0.0, lean=0, side=0, area="tudo") if same else None
-        style, folder = self.state.style if self.state is not None else "natural", self.studio.root / "Fotos" / "Editadas"
+        style, folder = self.state.style if self.state is not None else "natural", reels_places.photos(self.studio.root)
         helper = self.helper = Helper(self.studio.root)
         from reels_save_window import last
         chosen = last(self.studio.root, "foto")  # as mesmas escolhas da última foto salva

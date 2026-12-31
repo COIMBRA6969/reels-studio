@@ -36,6 +36,7 @@ import reels_export
 import reels_logo
 import reels_post_fit
 import reels_names
+import reels_places
 import reels_prefs
 from reels_names import shown as shown_name
 import reels_photo_edit
@@ -107,7 +108,7 @@ def project_name(text: str) -> str:
 
 
 def final_path(root: Path, name: str) -> Path:
-    return root / "Prontos" / f"{name}_EDITADO.mp4"
+    return reels_places.videos(root) / f"{name}_EDITADO.mp4"
 
 
 def name_order(path: Path) -> tuple:
@@ -437,6 +438,7 @@ def edit(root: Path, project: Project, events: Queue, *, reference_profile: dict
         reels_prefs.engine_environment(root, env)
         env["PYTHONIOENCODING"] = "utf-8"
         env["REELS_STUDIO_PROGRESS"] = "1"
+        env["REELS_PRONTOS"] = str(dst.parent)
         env.pop("REELS_STUDIO_LIVE", None)
         env.pop("REELS_STUDIO_REVIEW", None)
         report("Preparando a edição…")
@@ -3704,7 +3706,7 @@ class Studio:
         side = self.px(20)
         top = tk.Frame(page, bg=theme.BG)
         top.pack(fill="x", padx=side, pady=(self.px(14), self.px(6)))
-        for text, name, action in (("Abrir pasta", "folder", lambda: self.open(self.root / "Prontos")),
+        for text, name, action in (("Abrir pasta", "folder", lambda: self.open(reels_places.videos(self.root))),
                                    ("Atualizar", "refresh", self.refresh_gallery),
                                    ("Calendário", "calendar", self.open_calendar)):
             button = self.button(top, text, action, style="Bg.TButton")
@@ -3786,12 +3788,11 @@ class Studio:
 
     def refresh_gallery(self) -> None:
         files = []
-        try:
-            for path in (self.root / "Prontos").iterdir():
-                if path.suffix.casefold() in VIDEO_SUFFIXES and path.is_file():
-                    files.append((path, path.stat().st_mtime))
-        except OSError:
-            pass
+        for path in reels_places.ready(self.root):
+            try:
+                files.append((path, path.stat().st_mtime))
+            except OSError:
+                pass
         files.sort(key=lambda item: item[1], reverse=True)
         for card in self.gallery_cards:
             card.master.destroy()

@@ -14,16 +14,18 @@ from pathlib import Path
 import queue
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 import traceback
 
 from PIL import Image, ImageDraw, ImageFont
 
 import foco_desenho as desenho
 import foco_gravar as motor
+import reels_places
 import reels_theme as theme
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,7 +56,8 @@ DEFAULTS = {"tipo": "tela", "sistema": True, "mic": False, "mic_codigo": "padrao
             "camera": False, "camera_codigo": "", "camera_tamanho": "media", "camera_forma": "bolinha", "camera_espelho": True,
             "camera_x": 1.0, "camera_y": 1.0, "teclas": False,
             "texto": "", "texto_ligado": True, "texto_ritmo": 130, "texto_letra": "media",
-            "tamanho": "original", "salvar_como": "video", "salvar_qualidade": "boa", "salvar_tamanho": "original", "gif_tamanho": "medio"}
+            "tamanho": "original", "salvar_como": "video", "salvar_qualidade": "boa", "salvar_tamanho": "original", "gif_tamanho": "medio",
+            "pasta_videos": "", "pasta_fotos": ""}  # vazia = Downloads
 
 
 
@@ -390,6 +393,7 @@ class Foco:
     def __init__(self, window: tk.Tk, *, hotkeys: bool = True):
         self.window = window
         self.values = load_settings()
+        self.use_places()
         self.events: queue.Queue = queue.Queue()
         self.recorder = self.bar = self.border = self.counter = self.ear = None
         self.reader = None  # texto para ler
@@ -845,13 +849,54 @@ class Foco:
         self.choose(card.body, "Parar sozinho", "limite", LIMITS, "Bom para não esquecer gravando")
         card = theme.Card(other, padx=14, pady=9)
         card.pack(fill="x")
-        for name, value in (("Onde salvar", short_path(motor.downloads())), ("Teclas para gravar e parar", KEY_RECORD),
-                            ("Teclas para pausar", KEY_PAUSE)):
+        self.heading(card.body, "Onde salvar")
+        for kind, name in (("videos", "Vídeos"), ("fotos", "Fotos")):
+            row = tk.Frame(card.body, background=theme.CARD)
+            row.pack(fill="x", pady=p(3))
+            tk.Label(row, text=name, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left")
+            ttk.Button(row, text="Trocar", style="Compact.TButton", command=lambda kind=kind: self.change_place(kind)).pack(side="right")
+            if self.values[f"pasta_{kind}"]:
+                back = ttk.Button(row, text="Padrão", style="Compact.TButton", command=lambda kind=kind: self.set_place(kind, ""))
+                back.pack(side="right", padx=p(6))
+                theme.tooltip(back, "Voltar a salvar em Downloads")
+            folder = tk.Label(card.body, text=short_path(motor.place(kind)), font=(theme.FONT, 9), background=theme.CARD, foreground=theme.MUTED)
+            folder.pack(anchor="w", pady=(0, p(3)))
+            theme.tooltip(folder, str(motor.place(kind)))
+        missing = [name for name in motor.PLACES.values() if name and not Path(name).is_dir()]
+        if missing or reels_places.same(*motor.PLACES.values()):
+            theme.autowrap(tk.Label(card.body, text=f"Não achei {missing[0]}. Enquanto isso, salvo em Downloads." if missing else
+                                    "A pasta é a mesma, então separei em Vídeos e Fotos dentro dela.", font=(theme.FONT, 9), background=theme.CARD,
+                                    foreground=theme.MUTED, justify="left", anchor="w", width=1)).pack(fill="x", pady=(0, p(3)))
+        card = theme.Card(other, padx=14, pady=9)
+        card.pack(fill="x", pady=(p(8), 0))
+        for name, value in (("Teclas para gravar e parar", KEY_RECORD), ("Teclas para pausar", KEY_PAUSE)):
             row = tk.Frame(card.body, background=theme.CARD)
             row.pack(fill="x", pady=p(2))
             tk.Label(row, text=name, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left")
             tk.Label(row, text=value, font=theme.BODY, background=theme.CARD, foreground=theme.MUTED).pack(side="right")
         self.settle()
+
+    def use_places(self) -> None:
+        motor.PLACES.update(videos=self.values["pasta_videos"], fotos=self.values["pasta_fotos"])
+
+    def change_place(self, kind: str) -> None:
+        name = filedialog.askdirectory(parent=self.window, mustexist=True, initialdir=str(motor.place(kind)),
+                                       title="Onde salvar os vídeos" if kind == "videos" else "Onde salvar as fotos")
+        if not name:
+            return
+        try:  # confere agora, e não depois de gravar
+            with tempfile.TemporaryFile(dir=name):
+                pass
+        except OSError:
+            messagebox.showinfo("Foco", "Não consigo salvar nessa pasta. Escolha outra.", parent=self.window)
+            return
+        self.set_place(kind, str(Path(name)))
+
+    def set_place(self, kind: str, folder: str) -> None:
+        self.values[f"pasta_{kind}"] = folder
+        self.use_places()
+        self.keep()
+        self.adjust()
 
     # ---------- texto para ler ----------
     def has_text(self) -> bool:
@@ -1403,7 +1448,7 @@ class Foco:
         if self.showing == "resultado" and self.result.path.is_file():
             subprocess.Popen(f'explorer.exe /select,"{self.result.path}"')
         else:
-            self.launch(lambda: os.startfile(motor.downloads()))
+            self.launch(lambda: os.startfile(motor.place()))
 
     def open_studio(self) -> None:
         if not self.result.path.is_file():

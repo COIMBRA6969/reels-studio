@@ -1948,6 +1948,8 @@ def main() -> int:
             handle.reconfigure(encoding="utf-8", errors="replace")
     try:
         folders = {name: ROOT / name for name in ("Brutos", "Prontos", "Processados", "Temp")}
+        if os.environ.get("REELS_PRONTOS"):  # pasta escolhida pela pessoa em Configuracoes
+            folders["Prontos"] = Path(os.environ["REELS_PRONTOS"])
         for folder in folders.values():
             folder.mkdir(parents=True, exist_ok=True)
         console = logging.StreamHandler(sys.stdout)
