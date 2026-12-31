@@ -1,0 +1,19 @@
+REELS STUDIO
+
+Como abrir: use o atalho "Reels Studio" da Área de Trabalho.
+Para gravar a tela do computador: use o atalho "Foco - Gravar tela". O vídeo fica na pasta Downloads
+e aparece sozinho no Reels Studio, em Cortar vídeo.
+Não precisa de conta, senha nem IA paga. As inteligências artificiais já vêm junto e rodam neste computador.
+A internet só é usada para buscar ideias, baixar vídeos e fotos por link, baixar letras novas e, na primeira vez, a IA do roteiro.
+
+Computador recomendado: Windows 10 ou 11 de 64 bits, 8 GB de memória e 8 GB livres no disco.
+
+Seus arquivos ficam na pasta do programa:
+  Prontos      vídeos terminados
+  Referencias  vídeos de referência baixados
+  Fotos        fotos baixadas
+  Cortados     vídeos cortados
+  Filtros      filtros, modelos, letras e a sua marca
+  Projetos     edições em andamento e o calendário de postagem
+
+Para remover: Configurações do Windows > Aplicativos > Reels Studio. O Foco sai junto. Seus vídeos continuam na pasta.

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.exe
+*.json
+*.mp4
+*.jpg
+*.png

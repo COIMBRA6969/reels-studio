@@ -1,0 +1,21 @@
+O Reels Studio usa estes programas e modelos gratuitos, cada um com a licença do seu autor:
+
+Python - licença PSF (Ferramentas\python\cpython-3.11\LICENSE.txt) - https://www.python.org
+FFmpeg, versão "essentials" de gyan.dev - GPL v3 (Ferramentas\ffmpeg\LICENSE)
+    programa: https://www.gyan.dev/ffmpeg/builds   código-fonte: https://ffmpeg.org
+yt-dlp - Unlicense e licenças dos componentes incluídos - https://github.com/yt-dlp/yt-dlp
+llama.cpp - MIT - https://github.com/ggml-org/llama.cpp
+Qwen3-VL-2B-Instruct (modelo) - Apache 2.0 - https://huggingface.co/Qwen
+Whisper (programa e modelo) - MIT - https://github.com/openai/whisper
+DeepFilterNet - MIT ou Apache 2.0 - https://github.com/Rikorose/DeepFilterNet
+audio-separator - MIT - https://github.com/nomadkaraoke/python-audio-separator
+UVR-MDX-NET-Inst_HQ_3 (modelo) - projeto Ultimate Vocal Remover - https://github.com/Anjok07/ultimatevocalremovergui
+MediaPipe e BlazeFace - Apache 2.0 - https://github.com/google-ai-edge/mediapipe
+BiRefNet_lite (modelo, recorte de fundo das fotos) - MIT - https://huggingface.co/onnx-community/BiRefNet_lite-ONNX
+Real-ESRGAN realesr-general-x4v3 (modelo, qualidade das fotos) - BSD-3-Clause - https://github.com/xinntao/Real-ESRGAN
+Supertonic 3 (modelo, voz que lê textos) - BigScience Open RAIL-M (Modelos\voz\LICENSE) - https://huggingface.co/Supertone
+Noto Color Emoji (figurinhas) - SIL Open Font License 1.1 (Modelos\figurinhas\LICENSE.txt) - https://github.com/googlefonts/noto-emoji
+Letras dos modelos e amostras de letras (Google Fonts) - SIL Open Font License 1.1 ou Apache 2.0 - https://fonts.google.com
+Bibliotecas do Python (PyTorch, NumPy, SciPy, OpenCV, Pillow, librosa e outras): a licença de cada uma está na
+    pasta "...dist-info" ao lado da biblioteca, dentro de Ferramentas.
+Bibliotecas de execução do Microsoft Visual C++ - Microsoft
