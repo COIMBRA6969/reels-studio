@@ -81,6 +81,9 @@ class Options:
     camera_x: float = 1.0  # meio da câmera, em parte da imagem; é presa para caber inteira
     camera_y: float = 1.0
     keys: bool = False  # mostrar atalhos e teclas especiais, nunca o que é digitado
+    click_color: str = "#ff3b3b"
+    click_size: float = 1.0
+    zoom_power: float = 1.0  # 1 = o normal
 
     def __post_init__(self):
         if self.fps not in (30, 60) or self.zoom not in ZOOMS or self.size not in SIZES or self.quality not in QUALITIES:
@@ -374,6 +377,11 @@ class Sound(Thread):
         self.gaps = 0
         self.done = Event()
 
+    safe = True  # grava de verdade no disco a cada 2 s
+
+    def output(self):
+        return open(self.path or os.devnull, "wb")
+
     def open(self):
         enumerator = _enumerator()
         loop = self.device is None
@@ -449,7 +457,7 @@ class Sound(Thread):
 
     def run(self) -> None:
         last_flush = 0.0
-        with open(self.path or os.devnull, "wb") as out:
+        with self.output() as out:
             while not self.done.is_set():
                 parts = []
                 try:
@@ -475,7 +483,7 @@ class Sound(Thread):
                                 stamp = qpc() - amount / RATE if flags.value & 4 else when.value / 1e7
                                 self.place(out, sound, stamp)
                             reader.call(5, byref(waiting))
-                        if self.path and qpc() - last_flush > 2:
+                        if self.path and self.safe and qpc() - last_flush > 2:
                             last_flush = qpc()
                             out.flush()
                             os.fsync(out.fileno())
@@ -714,10 +722,12 @@ class Recorder:
     state: "abrindo", "gravando", "pausando", "pausado", "parando", "parado" ou "erro" (texto em ``error``).
     """
 
+    prefix, awake = PREFIX, True
+
     def __init__(self, root: Path, source: Source, options: Options, *, camera_side: int = 160):
         self.root, self.source, self.options = Path(root), source, options
         self.name = new_name()
-        self.folder = self.root / "Temp" / f"foco_{self.name}"
+        self.folder = self.root / "Temp" / f"{self.prefix}{self.name}"
         if shutil.disk_usage(self.root).free < 2 * MIN_FREE:
             raise FocoError("O computador está quase sem espaço. Apague algumas coisas e tente de novo.")
         self.folder.mkdir(parents=True)
@@ -725,6 +735,7 @@ class Recorder:
         _save(self.folder, self.data)
         self.state, self.error, self.note = "abrindo", "", ""
         self.sounds: dict[str, Sound] = {}
+        self.rings: dict = {}  # só em foco_replay
         self.stats: dict[str, int] = {}
         self.begin = 0.0  # qpc da primeira imagem do trecho atual
         self.total = 0.0  # trechos já fechados
@@ -771,7 +782,8 @@ class Recorder:
     def run(self) -> None:
         ctypes.windll.winmm.timeBeginPeriod(1)
         # Sem isto o computador poderia dormir ou apagar a tela no meio.
-        kernel32.SetThreadExecutionState(0x80000003)
+        if self.awake:
+            kernel32.SetThreadExecutionState(0x80000003)
         try:
             self.open()
             while True:
@@ -853,6 +865,15 @@ class Recorder:
         self.lost = "A câmera não ligou, então gravei sem ela. Veja se outro programa está usando a câmera."
         return None
 
+    def new_sound(self, path: Path, device: str | None) -> Sound:
+        return Sound(path, device)
+
+    def new_mouse(self, path: Path):
+        return Mouse(path, self.source)
+
+    def command(self, piece: dict) -> list[str]:
+        return capture_command(self.root, self.source, self.options, self.folder / piece["video"], spare=self.spare)
+
     def open(self) -> None:
         if self.source.hwnd:
             if not user32.IsWindow(self.source.hwnd):
@@ -872,11 +893,13 @@ class Recorder:
         for name, device in (("sistema", None if self.options.system else ""), ("mic", self.options.mic)):
             if device != "":
                 file = f"{number:03}.{name}.pcm"
-                self.sounds[name] = Sound(self.folder / file, device)
+                self.sounds[name] = self.new_sound(self.folder / file, device)
+                self.rings[file] = getattr(self.sounds[name], "ring", None)
                 self.sounds[name].start()
                 piece["som"][name] = {"arquivo": file, "inicio": self.sounds[name].begin}
-        self.mouse = Mouse(self.folder / piece["mouse"], self.source)
-        self.mouse.start()
+        self.mouse = self.new_mouse(self.folder / piece["mouse"])
+        if self.mouse is not None:
+            self.mouse.start()
         self.data["trechos"].append(piece)
         # A captura de janela do Windows às vezes demora a acordar; recomeçar é mais rápido do que esperar.
         tries, deadline = (4, 3) if self.source.kind == "janela" else (1, 12)
@@ -885,7 +908,7 @@ class Recorder:
                 user32.ShowWindow(self.source.hwnd, 9)
                 time.sleep(0.4)
             offset = _clock_offset()
-            command = capture_command(self.root, self.source, self.options, self.folder / piece["video"], spare=self.spare)
+            command = self.command(piece)
             self.process = _start(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             seen, log = queue.Queue(), deque(maxlen=30)
             Thread(target=self.listen, args=(self.process.stderr, seen, log, piece, offset), daemon=True).start()
@@ -1076,7 +1099,7 @@ def _ease(value):
 
 
 def camera(times: np.ndarray, xs: np.ndarray, ys: np.ndarray, clicks: list[tuple[float, float, float]], seconds: float,
-           fps: int, mode: str) -> np.ndarray:
+           fps: int, mode: str, power_of: float = 1.0) -> np.ndarray:
     """Para cada imagem: aproximação e centro (fração da imagem)."""
     frames = round(seconds * fps)
     moments = np.arange(frames) / fps
@@ -1096,7 +1119,7 @@ def camera(times: np.ndarray, xs: np.ndarray, ys: np.ndarray, clicks: list[tuple
     zoom = np.ones(frames)
     for first, last, power in spans:
         rise = _ease((moments - first) / ramp) * (1 - _ease((moments - last + ramp) / ramp))
-        zoom = np.maximum(zoom, 1 + (power - 1) * rise)
+        zoom = np.maximum(zoom, 1 + (power - 1) * power_of * rise)
     mx, my = np.interp(moments, times, xs), np.interp(moments, times, ys)
     starts = {max(0, math.floor(first * fps)): None for first, _last, _power in spans}
     for first, _last, _power in spans:
@@ -1139,7 +1162,7 @@ def _mouse(piece: _Piece) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[tupl
 RED = 97, 105, 219  # vermelho do app em YUV bt709
 
 
-def _frame(raw: bytes, width: int, height: int, view, rings) -> bytes:
+def _frame(raw: bytes, width: int, height: int, view, rings, ink=RED, bigger: float = 1.0) -> bytes:
     """Aproxima e desenha os cliques direto em YUV, sem converter cor."""
     luma, half = width * height, (width // 2, height // 2)
     planes = [Image.frombuffer("L", (width, height), raw, "raw", "L", 0, 1),
@@ -1156,7 +1179,7 @@ def _frame(raw: bytes, width: int, height: int, view, rings) -> bytes:
         return raw
     if rings:
         arrays = [np.array(plane) for plane in planes]
-        size = max(18.0, min(width, height) * 0.045) * math.sqrt(zoom)
+        size = max(18.0, min(width, height) * 0.045) * math.sqrt(zoom) * bigger
         for age, x, y in rings:
             px, py = (x - left) * zoom * width, (y - top) * zoom * height
             for index, array in enumerate(arrays):
@@ -1171,7 +1194,7 @@ def _frame(raw: bytes, width: int, height: int, view, rings) -> bytes:
                 mask = np.clip(line / 2 + 0.7 - np.abs(away - radius), 0, 1) * 0.95 + np.clip(radius - away, 0, 1) * 0.28
                 mask = np.clip(mask, 0, 1) * (1 - _ease((age - 0.45) / 0.55))
                 patch = array[y0:y1, x0:x1]
-                array[y0:y1, x0:x1] = (patch + (RED[index] - patch.astype(np.float32)) * mask).round()
+                array[y0:y1, x0:x1] = (patch + (ink[index] - patch.astype(np.float32)) * mask).round()
         return b"".join(array.tobytes() for array in arrays)
     return b"".join(plane.tobytes() for plane in planes)
 
@@ -1179,15 +1202,17 @@ def _frame(raw: bytes, width: int, height: int, view, rings) -> bytes:
 RING = 0.5  # segundos que o destaque do clique dura
 
 
-def _compose(raw: bytes, width: int, height: int, view, rings, under, over) -> bytes:
+def _compose(raw: bytes, width: int, height: int, view, rings, under, over, ink=RED, bigger: float = 1.0) -> bytes:
     """Desenhos (o zoom aproxima junto), zoom e cliques, e por cima a câmera e as teclas."""
     from foco_marcas import blend
-    return blend(_frame(blend(raw, width, height, under), width, height, view, rings), width, height, over)
+    return blend(_frame(blend(raw, width, height, under), width, height, view, rings, ink, bigger), width, height, over)
 
 
 def _render(root: Path, pieces: list[_Piece], options: Options, tail: list[str], report, layers=None) -> None:
     """Refaz a imagem com aproximação, destaque dos cliques e quadros por segundo certos."""
+    from foco_marcas import yuv
     width, height = pieces[0].size
+    ink = yuv(options.click_color)
     fps, total = options.fps, 0.0
     counts = []
     for piece in pieces:
@@ -1207,7 +1232,7 @@ def _render(root: Path, pieces: list[_Piece], options: Options, tail: list[str],
         with ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) // 2))) as pool:
             for piece, amount in zip(pieces, counts):
                 times, xs, ys, clicks = _mouse(piece)
-                views = camera(times, xs, ys, clicks, amount / fps, fps, options.zoom)
+                views = camera(times, xs, ys, clicks, amount / fps, fps, options.zoom, options.zoom_power)
                 reader = _start([_tool(root), "-hide_banner", "-loglevel", "error", "-nostdin", "-i", piece.video, "-an", "-vf",
                                  f"{fit}fps={fps}:start_time=0,tpad=stop_mode=clone:stop=-1", "-frames:v", max(1, amount),
                                  "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"],
@@ -1222,9 +1247,9 @@ def _render(root: Path, pieces: list[_Piece], options: Options, tail: list[str],
                     now = index / fps
                     rings = [((now - when) / RING, x, y) for when, x, y in clicks if 0 <= now - when < RING] if options.clicks else []
                     if layers is None:
-                        waiting.append(pool.submit(_frame, raw, width, height, views[index], rings))
+                        waiting.append(pool.submit(_frame, raw, width, height, views[index], rings, ink, options.click_size))
                     else:
-                        waiting.append(pool.submit(_compose, raw, width, height, views[index], rings, *layers.frame(piece.begin + now)))
+                        waiting.append(pool.submit(_compose, raw, width, height, views[index], rings, *layers.frame(piece.begin + now), ink, options.click_size))
                     if len(waiting) >= 12:
                         writer.stdin.write(waiting.popleft().result())
                         made += 1

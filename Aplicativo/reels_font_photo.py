@@ -59,6 +59,7 @@ class FontPhotoWindow:
             self.view.bind(event, action)
         top.bind("<Escape>", lambda _event: self.close())
         top.protocol("WM_DELETE_WINDOW", self.close)
+        top.take = lambda photos, _videos, _sounds: bool(photos) and (self.open(lambda: photos[0]) or True)
         self.sync()
         theme.fit(top, parent=parent)
         top.deiconify()

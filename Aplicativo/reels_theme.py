@@ -40,7 +40,33 @@ PALETTES = {
         ACCENT_SOFT="#ffe3dc", ON_ACCENT="#fffefd", ACCENT_OFF="#f3cbc3", ON_ACCENT_OFF="#86554c",
         RING="#8f1f0c", ERROR="#835000", GOOD="#12663a", KNOB="#6a6c76"),
 }
-assert all(len(set(colors.values())) == len(colors) for colors in PALETTES.values())
+# Outras cores de destaque: só as linhas ACCENT* e RING mudam. Na ordem de _ACCENT, escuro e claro.
+_ACCENT = ("ACCENT", "ACCENT_HOVER", "ACCENT_PRESSED", "ACCENT_MARK", "ACCENT_SOFT", "ACCENT_OFF", "ON_ACCENT_OFF", "RING")
+ACCENTS = {"vermelho": "Vermelho", "azul": "Azul", "roxo": "Roxo", "rosa": "Rosa", "verde": "Verde"}
+_TINTS = {
+    "azul": {"escuro": "#2563eb #2f6cf0 #1d4fc4 #5b9bff #152238 #1d2b47 #8c9ab5 #a9c8ff",
+             "claro": "#1d5fd8 #1a54c2 #1545a0 #2f7bff #dde8ff #c5d5f5 #4f6187 #0d3a8f"},
+    "roxo": {"escuro": "#7c3aed #8545f2 #662ac9 #a978ff #231a38 #2c2245 #9a8fb3 #cdb4ff",
+             "claro": "#6d33d6 #602bc0 #4f229f #8b4dff #eae0ff #d6c8f5 #645688 #43188f"},
+    "rosa": {"escuro": "#d0246f #da2f7a #ab1c5a #ff5fa2 #331623 #40202e #a98c98 #ffb0d0",
+             "claro": "#c9206a #b51b5e #95154c #f53d8b #ffe0ed #f3c8d9 #864f66 #8a0f45"},
+    "verde": {"escuro": "#167f40 #18873f #11652f #3fcf74 #12271a #1a3323 #8aa393 #9be8b6",
+              "claro": "#15763a #126832 #0f5629 #1f9d50 #d9f3e2 #bfe3cc #4a6f58 #0b4a22"},
+}
+_PLAIN = {mode: dict(colors) for mode, colors in PALETTES.items()}
+
+
+def _dye(name: str) -> None:
+    for mode, colors in PALETTES.items():
+        colors.update(_PLAIN[mode])
+        if name in _TINTS:
+            colors.update(zip(_ACCENT, _TINTS[name][mode].split()))
+
+
+for _name in ACCENTS:
+    _dye(_name)
+    assert all(len(set(colors.values())) == len(colors) for colors in PALETTES.values()), _name
+_dye("vermelho")
 DEFAULT_MODE = "escuro"
 MODE = DEFAULT_MODE
 globals().update(PALETTES[MODE])
@@ -186,6 +212,11 @@ def preference_path(root_folder: Path) -> Path:
 
 
 def load_preference(root_folder: Path) -> str:
+    try:  # a cor de destaque vale antes da primeira janela
+        _dye(json.loads(preference_path(root_folder).with_name("reels_ajustes.json").read_text(encoding="utf-8")).get("destaque", ""))
+        globals().update(PALETTES[MODE])
+    except (OSError, ValueError, AttributeError):
+        pass
     try:
         mode = json.loads(preference_path(root_folder).read_text(encoding="utf-8"))["tema"]
         return mode if mode in PALETTES else DEFAULT_MODE
@@ -574,6 +605,14 @@ def set_mode(widget, mode: str, root_folder: Path | None = None) -> None:
             pass
     if previous is not None and previous != mode:
         theme.switch(dict(PALETTES[previous]))
+
+
+def set_accent(widget, name: str) -> None:
+    """Troca a cor dos botões e marcas, na hora, em tudo o que está aberto."""
+    before = dict(PALETTES[MODE])
+    _dye(name)
+    globals().update(PALETTES[MODE])
+    apply(widget).switch(before)
 
 
 def apply(widget) -> _Theme:

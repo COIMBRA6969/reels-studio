@@ -126,6 +126,7 @@ class BrandWindow:
 
         top.bind("<Escape>", lambda _event: self.close())
         top.protocol("WM_DELETE_WINDOW", self.close)
+        top.take = lambda photos, _videos, _sounds: self.use_logo(photos[0] if photos else "")
         self.show_font()
         self.sync()
         self.open_logo()
@@ -184,10 +185,15 @@ class BrandWindow:
     def pick_logo(self) -> None:
         name = filedialog.askopenfilename(parent=self.top, title="Escolha o seu logo",
                                           filetypes=(("Imagens", "*.png *.jpg *.jpeg *.webp *.bmp *.gif"), ("Todos", "*.*")))
+        self.use_logo(name)
+
+    def use_logo(self, name) -> bool:
         if name:
+            name = str(name)
             self.previous = self.brand.logo
             self.brand = replace(self.brand, logo=name)
             self.open_logo(new=True)
+        return bool(name)
 
     def drop_logo(self) -> None:
         self.brand = replace(self.brand, logo="")

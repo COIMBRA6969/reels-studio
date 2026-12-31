@@ -38,6 +38,7 @@ from reels_cut_overlay import Overlays
 from reels_cut_studio import Extras
 from reels_cut_tools import NO_POST, Tools
 import reels_formats
+import reels_keys
 import reels_photo_edit
 import reels_places
 import reels_preview
@@ -798,14 +799,10 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         self.invite.place(relx=.5, rely=.5, anchor="center")
         self.draw_lens()
 
-        for key, action in (("<space>", self.toggle), ("<Left>", lambda: self.step(-STEP)),
-                            ("<Right>", lambda: self.step(STEP)), ("<Shift-Left>", lambda: self.step(-1)),
-                            ("<Shift-Right>", lambda: self.step(1)), ("s", self.split), ("S", self.split),
-                            ("<Delete>", self.toggle_piece), ("<Control-z>", self.undo), ("<Control-Z>", self.redo),
-                            ("<Control-y>", self.redo), ("<Control-b>", self.split), ("q", lambda: self.trim_piece(True)),
-                            ("Q", lambda: self.trim_piece(True)), ("w", lambda: self.trim_piece(False)),
-                            ("W", lambda: self.trim_piece(False))):
-            studio.window.bind(key, lambda event, act=action: self.shortcut(event, act), add="+")
+        self.keys = reels_keys.Keys(studio.window, studio.root, "corte", {
+            "tocar": self.toggle, "volta": lambda: self.step(-STEP), "avanca": lambda: self.step(STEP), "volta1": lambda: self.step(-1),
+            "avanca1": lambda: self.step(1), "dividir": self.split, "tirar": self.toggle_piece, "antes": lambda: self.trim_piece(True),
+            "depois": lambda: self.trim_piece(False), "desfazer": self.undo, "refazer": self.redo}, self.shortcut)
 
         self.sync()
         self.refresh_drafts()
@@ -1222,14 +1219,9 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         self.sync()
 
     def show_shortcuts(self) -> None:
-        messagebox.showinfo("Atalhos do teclado", "Espaço: tocar ou pausar\n"
-                            "Setas: um quadro (com Shift, um segundo)\n"
-                            "S ou Ctrl+B: dividir aqui\n"
-                            "Delete: remover o pedaço (ou trazer de volta)\n"
-                            "Q: tirar o que está antes da agulha, no pedaço\n"
-                            "W: tirar o que está depois da agulha, no pedaço\n"
-                            "Ctrl+Z: desfazer\n"
-                            "Ctrl+Y ou Ctrl+Shift+Z: refazer", parent=self.window)
+        now, table = reels_keys.chosen(self.studio.root)["corte"], reels_keys.TABLE["corte"]
+        messagebox.showinfo("Atalhos do teclado", "\n".join(f"{now[name]}: {text[0].lower()}{text[1:]}" for name, (text, _key, _more) in table.items())
+                            + "\n\nPara trocar: Configurações, Teclas.", parent=self.window)
 
     def kept(self) -> list[tuple[float, float]]:
         """Pedaços que ficam, juntando os vizinhos para não criar emendas à toa."""

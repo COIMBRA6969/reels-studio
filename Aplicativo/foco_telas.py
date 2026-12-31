@@ -121,7 +121,7 @@ class Board:
     def __init__(self, app, recorder, bar, handle, private, round_window, on_close):
         self.app, self.recorder, self.bar, self.on_close = app, recorder, bar, on_close
         self.notes = recorder.drawing()
-        self.tool, self.color, self.active, self.items = "caneta", "#ff3b3b", None, []
+        self.tool, self.color, self.active, self.items = "caneta", app.values["desenho_cor"], None, []
         x, y, width, height = self.rect = recorded_rect(recorder.source)
         self.layers, hidden = [], True
         for name, alpha in (("marca", marcas.MARKER), ("traço", 1.0), ("mouse", 0.01)):

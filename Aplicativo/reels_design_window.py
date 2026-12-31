@@ -186,6 +186,7 @@ class DesignWindow:
         top.bind("<Escape>", lambda _event: self.select(None) if self.chosen else self.close())
         top.bind("<Control-z>", self.undo)
         top.protocol("WM_DELETE_WINDOW", self.close)
+        top.take = self.take
         self.mini = px(134) - 2  # medido aqui: a outra linha de trabalho não pode falar com a janela
         self.shown = (0, 0, 1, 1)
         self.spots: list = []
@@ -737,6 +738,17 @@ class DesignWindow:
         else:
             index = len(self.photos)
             names = list(filedialog.askopenfilenames(parent=self.top, title="Escolha as fotos", filetypes=self.types))[:(5 if self.design.free else self.need) - index]
+        self.put_photos(index, names)
+
+    def take(self, photos, _videos, _sounds) -> bool:
+        """Fotos soltas na janela: ocupam os lugares vazios ou trocam a primeira."""
+        if self.busy or not photos:
+            return False
+        room = (5 if self.design.free else self.need) - len(self.photos)
+        self.put_photos(len(self.photos) if room > 0 else 0, photos[:max(1, room)])
+        return True
+
+    def put_photos(self, index: int, names) -> None:
         if names:
             self.work("fotos", "Abrindo a foto…", lambda report, progress: (index, [(Path(name), self.read(Path(name))) for name in names]))
 

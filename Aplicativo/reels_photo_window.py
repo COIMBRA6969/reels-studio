@@ -27,6 +27,7 @@ from reels_photo_edit import FILTERS, FONTS, HUES, Background, Border, Edits, Li
 from reels_formats import POSTS, titles
 from reels_photos import PHOTO_SUFFIXES, read_photo
 from reels_stickers import EMOJIS, KINDS, MAX_STICKERS, Sticker, box_of, drawn, missing, picture_ok, touched
+import reels_keys
 import reels_places
 import reels_prefs
 import reels_sheet
@@ -284,9 +285,8 @@ class PhotoPage:
             theme.tooltip(label, tip)
         self.view.bind("<Delete>", lambda _event: self.drop_figure())
         self.view.bind("<Leave>", lambda _event: self.leave())
-        for key, action in (("<Control-z>", self.undo), ("<Control-y>", self.redo), ("<Control-Shift-Z>", self.redo), ("<Control-s>", self.save),
-                            ("<Control-v>", self.paste)):
-            self.studio.window.bind(key, lambda event, act=action: self.shortcut(event, act), add="+")
+        self.keys = reels_keys.Keys(self.studio.window, self.studio.root, "foto", {
+            "desfazer": self.undo, "refazer": self.redo, "salvar": self.save, "colar": self.paste}, self.shortcut)
         self.show_tab()
 
     def heading(self, parent, text: str, first: bool = False) -> None:
@@ -788,9 +788,15 @@ class PhotoPage:
 
     def pick_logo(self) -> None:
         name = filedialog.askopenfilename(parent=self.window, title="Escolha a imagem ou logo", filetypes=PHOTO_TYPES)
-        if name and picture_ok(name):
-            self.add_figure("imagem", name)
-        elif name:
+        if name:
+            self.add_picture(name)
+
+    def add_picture(self, name) -> None:
+        if not self.ready():
+            return
+        if picture_ok(str(name)):
+            self.add_figure("imagem", str(name))
+        else:
             self.fail("Não consegui abrir esta imagem. Escolha outra.")
 
     def apply_brand(self) -> None:

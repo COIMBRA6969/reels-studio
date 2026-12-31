@@ -105,6 +105,9 @@ class Overlays:
             self.load_inset_file(Path(name))
 
     def load_inset_file(self, path: Path) -> None:
+        if len(self.insets) >= inset.MOST:  # também chega aqui o vídeo que foi solto na janela
+            self.status.set(f"Cabem {inset.MOST} telinhas. Tire uma antes.")
+            return
         self.player._pause()
         root = self.studio.root
         total = round(self.final_seconds(), 2)

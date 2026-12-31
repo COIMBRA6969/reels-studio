@@ -1865,8 +1865,11 @@ class Studio:
             getattr(self, name).trace_add("write", self.forget_preset)
         self.color_filter.trace_add("write", lambda *_args: self.paint_stage())
         try:
+            import reels_drop_ole
+            import reels_dropped
             from reels_drop import install_drop
-            if install_drop(window, self.dropped):
+            if (reels_drop_ole.install(window, lambda found: reels_dropped.received(self, found))
+                    or install_drop(window, lambda names: reels_dropped.arrive(self, names))):
                 self.drop_hint.set("Arraste vídeos e fotos aqui. O arquivo de cima entra primeiro.")
         except (ImportError, OSError):
             pass

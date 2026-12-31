@@ -49,6 +49,8 @@ class StickerWindow:
         theme.window(window, TITLE)
         window.transient(studio.window)
         window.protocol("WM_DELETE_WINDOW", self.close)
+        window.take = lambda photos, _videos, _sounds: bool(photos) and reels_stickers.picture_ok(str(photos[0])) and (
+            self.add("imagem", str(photos[0])) or True)
         window.bind("<Escape>", lambda _event: self.close())
         window.bind("<Delete>", lambda _event: self.remove())
 

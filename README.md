@@ -7,12 +7,16 @@ Editor de Reels e de fotos para Windows, feito para quem nunca editou. Funciona 
 - **Cortar vídeo**: linha do tempo, legendas, transições, figurinhas, bip em palavrão e cortes automáticos de vídeo longo.
 - **Foto**: filtros, ajuste separado de pessoa e fundo, letras, montagens e modelos (prontos, do zero ou copiados de um link ou print).
 - **Onde salvar**: você escolhe a pasta dos vídeos e a das fotos.
+- **Arrastar e soltar**: vídeos, fotos e músicas da pasta, ou uma foto direto do navegador.
+- **Do seu jeito**: teclas de atalho e cor dos botões podem ser trocadas.
 - **Roteiro, legenda do post com hashtags e calendário de postagem.**
 
 ## Vem com gravador de tela: Foco
 O **Foco** é instalado junto e abre como um programa separado.
 - Grava a tela inteira, uma janela ou só uma área.
 - Grava o som do computador, o microfone e a câmera, se você quiser.
+- Salva os últimos minutos: deixe ligado, aperte a tecla e recupere o que acabou de passar, de 15 segundos a 1 hora.
+- As teclas, a cor do clique, o zoom e as pastas podem ser trocados.
 - A gravação pode ir direto para o Reels Studio, para cortar e pôr legenda.
 
 ## Como instalar

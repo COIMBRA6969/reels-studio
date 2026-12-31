@@ -10,6 +10,7 @@ from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import reels_keys
 import reels_logo
 import reels_overlay
 import reels_places
@@ -22,7 +23,7 @@ SWITCHES = ("match_caption_style", "review_captions", "highlight", "normalize", 
 TRANSITION_NAMES = dict(zip(reels_prefs.TRANSITIONS,
                             ("Automática", "Seca", "Suave", "Escurecer", "Clarear", "Deslizar", "Zoom")))
 LIGHT = (("auto", "Automático"), ("ligado", "Ligado"), ("desligado", "Desligado"))
-SECTIONS = (("video", "Vídeo e som"), ("caption", "Legendas"), ("places", "Onde salvar"), ("machine", "Computador"), ("help", "Ajuda"))
+SECTIONS = (("video", "Vídeo e som"), ("caption", "Legendas"), ("places", "Onde salvar"), ("keys", "Teclas"), ("machine", "Computador"), ("help", "Ajuda"))
 FRAMINGS = (("auto", "Automático", "Segue o formato da referência."),
             ("cover", "Preencher a tela", "A imagem ocupa tudo. As bordas podem ser cortadas."),
             ("fit", "Mostrar a cena inteira", "Põe um fundo desfocado em volta."),
@@ -199,6 +200,15 @@ class SettingsPage:
         self.place_note = tk.StringVar(master=studio.window)
         studio.flow(grids["places"][0], variable=self.place_note, bg=theme.BG).pack(fill="x", pady=(px(10), 0))
 
+        self.key_note = tk.StringVar(master=studio.window, value="Clique na tecla e aperte a nova.")
+        self.key_cards = [self.card(grids["keys"][0], "Cortar vídeo", first=True), self.card(grids["keys"][1], "Editar foto", first=True)]
+        self.key_boxes = [tk.Frame(card, bg=theme.CARD) for card in self.key_cards]
+        for box in self.key_boxes:
+            box.pack(fill="x")
+        studio.flow(grids["keys"][1], variable=self.key_note, bg=theme.BG).pack(fill="x", pady=(px(12), px(8)))
+        studio.button(grids["keys"][1], "Voltar às teclas originais", self.keys_back, style="Bg.TButton").pack(anchor="w")
+        self.keys_show()
+
         left, right = grids["machine"]
         card = self.card(left, "Computador fraco", first=True)
         self.light = tk.StringVar(master=studio.window)
@@ -244,6 +254,8 @@ class SettingsPage:
         card = self.card(right, "Aparência e ajuda", first=True)
         self.segment(card, "Tema", "O ícone do app muda junto.", (("escuro", "Escuro"), ("claro", "Claro")),
                      self.appearance, self.theme_changed)
+        self.accent = tk.StringVar(master=studio.window, value="vermelho")
+        self.segment(card, "Cor dos botões", "Vale aqui e no Foco.", theme.ACCENTS.items(), self.accent, self.accent_changed)
         self.letters = tk.StringVar(master=studio.window)
         self.segment(card, "Tamanho das letras", "Vale quando abrir o app de novo.",
                      (("normal", "Normal"), ("grande", "Grande")), self.letters,
@@ -315,6 +327,10 @@ class SettingsPage:
              for key, (chosen, options) in self.fields.items()})
         self.changed()
 
+    def accent_changed(self) -> None:
+        self.put("destaque", self.accent.get())
+        theme.set_accent(self.studio.window, self.accent.get())
+
     def theme_changed(self) -> None:
         if self.appearance.get() != theme.MODE:
             self.studio.toggle_theme()
@@ -384,6 +400,35 @@ class SettingsPage:
         self.put("copia_pasta", str(Path(name)))
         self.load_prefs()
 
+    def keys_show(self) -> None:
+        now, studio = reels_keys.chosen(self.studio.root), self.studio
+        for page, box in zip(("corte", "foto"), self.key_boxes):
+            for child in box.winfo_children():
+                child.destroy()
+            for action, (text, _key, _more) in reels_keys.TABLE[page].items():
+                row = tk.Frame(box, bg=theme.CARD)
+                row.pack(fill="x", pady=studio.px(2))
+                reels_keys.KeyButton(row, now[page][action], lambda key, page=page, action=action: self.key_put(page, action, key),
+                                     self.key_note.set).pack(side="right")
+                studio.label(row, text).pack(side="left")
+
+    def key_put(self, page: str, action: str, key: str) -> str:
+        problem = reels_keys.put(self.studio.root, page, action, key)
+        if not problem:
+            self.keys_apply()
+        return problem
+
+    def keys_apply(self) -> None:
+        for page in (self.studio.cutter, self.studio.photo_page):
+            if page is not None:
+                page.keys.refresh()
+
+    def keys_back(self) -> None:
+        if reels_keys.reset(self.studio.root):
+            self.keys_apply()
+            self.keys_show()
+            self.key_note.set("Pronto: as teclas originais voltaram.")
+
     def place_choose(self, kind: str) -> None:
         name = filedialog.askdirectory(parent=self.studio.window, mustexist=True, initialdir=str(self.place_of(kind)),
                                        title="Onde salvar os vídeos" if kind == "videos" else "Onde salvar as fotos")
@@ -435,6 +480,9 @@ class SettingsPage:
                                (self.letters, "letras")):
             variable.set(reels_prefs.get(root, name))
         self.place_show()
+        self.keys_show()
+        self.keys_apply()
+        self.accent.set(reels_prefs.get(root, "destaque"))
         folder = reels_prefs.get(root, "copia_pasta")
         if not folder:
             self.copy_text.set("Nenhuma pasta escolhida.")
@@ -511,6 +559,7 @@ class SettingsPage:
         self.studio.transition.set("Automática")
         self.changed()
         self.refresh()
+        theme.set_accent(self.studio.window, "vermelho")
         if theme.MODE != theme.DEFAULT_MODE:
             self.studio.toggle_theme()
 

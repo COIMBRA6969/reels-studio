@@ -65,6 +65,7 @@ class ClipsWindow:
         wide, tall = min(px(1040), window.winfo_screenwidth() - 40), min(px(700), window.winfo_screenheight() - 90)
         window.geometry(f"{wide}x{tall}")
         window.protocol("WM_DELETE_WINDOW", self.close)
+        window.take = lambda _photos, videos, _sounds: bool(videos) and (self.set_video(videos[0]) or True)
         self.video, self.seconds, self.found, self.words, self.rows = None, 0.0, [], [], []
         self.busy, self.cancel, self.events = False, Event(), Queue()
         self.playing, self.frames, self.picture = None, Queue(maxsize=3), None

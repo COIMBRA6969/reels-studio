@@ -13,9 +13,10 @@ import json
 from pathlib import Path
 import queue
 import subprocess
+import shutil
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Lock, Thread
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -25,7 +26,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 import foco_desenho as desenho
 import foco_gravar as motor
+import reels_keys
 import reels_places
+import reels_prefs
 import reels_theme as theme
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,18 +49,29 @@ CAMERA_SIZES = {"pequena": "Pequena", "media": "Média", "grande": "Grande"}
 CAMERA_SHAPES = {"bolinha": "Bolinha", "quadrado": "Quadrado"}
 PACES = {100: "Devagar", 130: "Normal", 170: "Rápido"}  # palavras por minuto
 LETTERS = {"pequena": "Pequena", "media": "Média", "grande": "Grande"}
-COUNTS = {0: "Não esperar", 3: "3 segundos", 5: "5 segundos"}
+COUNTS = {0: "Não esperar", 1: "1 segundo", 2: "2 segundos", 3: "3 segundos", 5: "5 segundos", 10: "10 segundos"}
 DEFAULT_MIC = "Microfone principal do computador"
 TIPS = {"tela": "Grava tudo o que aparece na tela", "janela": "Grava só o programa que você escolher, mesmo com outro na frente",
         "area": "Grava só a parte da tela que você marcar com o mouse"}
-KEY_RECORD, KEY_PAUSE = "Ctrl+Alt+F9", "Ctrl+Alt+F10"
+# nome: (número no Windows, o que faz, tecla de fábrica)
+KEYS = {"gravar": (1, "Gravar e parar", "Ctrl+Alt+F9"), "pausar": (2, "Pausar e continuar", "Ctrl+Alt+F10"),
+        "replay": (3, "Salvar os últimos minutos", "Ctrl+Alt+F8"), "foto": (4, "Tirar foto da tela", "Ctrl+Alt+F7"),
+        "desenhar": (5, "Desenhar na tela", "Ctrl+Alt+F6")}
+PARTS = {"gravar": "Gravar", "teclas": "Teclas", "minutos": "Últimos minutos", "salvar": "Salvar e cor"}
+MINUTES = {15: "15 segundos", 30: "30 segundos", 60: "1 minuto", 120: "2 minutos", 180: "3 minutos", 300: "5 minutos", 600: "10 minutos",
+           900: "15 minutos", 1200: "20 minutos", 1800: "30 minutos", 3600: "1 hora"}
+INKS = {"#ff3b3b": "Vermelho", "#ffd43b": "Amarelo", "#37b24d": "Verde", "#4dabf7": "Azul", "#ffffff": "Branco", "#111111": "Preto"}
+CLICK_SIZES = {"pequeno": "Pequeno", "medio": "Médio", "grande": "Grande"}
+POWERS = {"fraco": "Fraco", "medio": "Médio", "forte": "Forte"}
 DEFAULTS = {"tipo": "tela", "sistema": True, "mic": False, "mic_codigo": "padrao", "cursor": True, "cliques": True,
             "zoom": "nao", "fps": 30, "qualidade": "", "limite": 0, "contagem": 3, "formato": next(iter(motor.SHAPES)), "area": None,
             "camera": False, "camera_codigo": "", "camera_tamanho": "media", "camera_forma": "bolinha", "camera_espelho": True,
             "camera_x": 1.0, "camera_y": 1.0, "teclas": False,
             "texto": "", "texto_ligado": True, "texto_ritmo": 130, "texto_letra": "media",
             "tamanho": "original", "salvar_como": "video", "salvar_qualidade": "boa", "salvar_tamanho": "original", "gif_tamanho": "medio",
-            "pasta_videos": "", "pasta_fotos": ""}  # vazia = Downloads
+            "pasta_videos": "", "pasta_fotos": "",  # vazia = Downloads
+            "clique_cor": "#ff3b3b", "clique_tamanho": "medio", "zoom_forca": "medio", "moldura": True, "desenho_cor": "#ff3b3b",
+            "replay": False, "replay_tempo": 300, **{f"tecla_{name}": plain for name, (_number, _text, plain) in KEYS.items()}}
 
 
 
@@ -94,9 +108,14 @@ def load_settings() -> dict:
                          ("fps", (30, 60)), ("formato", motor.SHAPES), ("camera_tamanho", CAMERA_SIZES), ("camera_forma", CAMERA_SHAPES),
                          ("texto_letra", LETTERS), ("texto_ritmo", range(60, 261)), ("tamanho", RECORD_SIZES),
                          ("salvar_como", FORMATS), ("salvar_qualidade", SAVE_QUALITIES), ("salvar_tamanho", SAVE_SIZES),
-                         ("gif_tamanho", GIF_SIZES)):
+                         ("gif_tamanho", GIF_SIZES), ("clique_cor", INKS), ("clique_tamanho", CLICK_SIZES), ("zoom_forca", POWERS),
+                         ("desenho_cor", INKS), ("replay_tempo", MINUTES)):
         if values[key] not in allowed:
             values[key] = DEFAULTS[key] if key != "qualidade" else motor.best_quality()
+    for name, (_number, _text, plain) in KEYS.items():
+        key = values[f"tecla_{name}"]
+        if key and (not reels_keys.split(key) or reels_keys.everywhere(key)):
+            values[f"tecla_{name}"] = plain
     box = values["area"]
     if not (isinstance(box, list) and len(box) == 4 and all(isinstance(part, int) for part in box)):
         values["area"] = None
@@ -140,26 +159,29 @@ def key_of(options: dict, text: str):
 class Hotkeys(Thread):
     """Atalhos que valem com qualquer programa na frente."""
 
-    def __init__(self, events: queue.Queue):
+    def __init__(self, events: queue.Queue, keys: dict):
         super().__init__(daemon=True)
-        self.events, self.identity, self.failed = events, 0, []
+        self.events, self.map, self.identity, self.failed, self.ready = events, keys, 0, [], Event()
         self.start()
 
     def run(self) -> None:
         self.identity = motor.kernel32.GetCurrentThreadId()
-        for number, key, name in ((1, 0x78, KEY_RECORD), (2, 0x79, KEY_PAUSE)):
-            if not user32.RegisterHotKey(None, number, 0x4003, key):  # Ctrl + Alt, sem repetir
-                self.failed.append(name)
+        user32.PeekMessageW(ctypes.byref(wintypes.MSG()), None, 0, 0, 0)  # cria a fila antes de alguém mandar parar
+        for number, key in self.map.items():
+            if key and not reels_keys.register(user32, number, key):
+                self.failed.append(key)
+        self.ready.set()
         if self.failed:
             self.events.put(("atalho", 0))
         message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
             if message.message == 0x0312:
                 self.events.put(("tecla", message.wParam))
-        for number in (1, 2):
+        for number in self.map:
             user32.UnregisterHotKey(None, number)
 
     def stop(self) -> None:
+        self.ready.wait(1)
         if self.identity:
             user32.PostThreadMessageW(self.identity, 0x0012, 0, 0)
             self.join(1)
@@ -404,6 +426,10 @@ class Foco:
         self.pending: list = []  # gravações que não terminaram
         self.recent: list = []
         self.busy = ""  # "salvando", "foto" ou ""
+        self.last_part = "gravar"
+        self.replay = self.note_box = None  # últimos minutos
+        self.replay_wait, self.replay_error, self.replay_lock = 0.0, "", Lock()
+        self.replay_starting = self.replay_saving = self.replay_clean = False
         window.withdraw()
         theme.set_mode(window, theme.load_preference(ROOT))
         theme.window(window, "Foco - Gravar tela")
@@ -425,7 +451,7 @@ class Foco:
         self.settle()  # de novo com a janela aberta, quando os textos já sabem a largura
         theme.dark_title(window, redraw=True)
         Thread(target=self.prepare, daemon=True).start()
-        self.keys = Hotkeys(self.events) if hotkeys else None
+        self.keys = Hotkeys(self.events, {number: self.values[f"tecla_{name}"] for name, (number, _text, _plain) in KEYS.items()}) if hotkeys else None
         self.timer = self.window.after(80, self.poll)
 
     def prepare(self) -> None:
@@ -646,14 +672,22 @@ class Foco:
         self.camera_place = tk.Frame(card.body, background=theme.CARD)
         self.camera_place.pack(fill="x")
         self.camera_changed()
+        self.switch(card.body, "Guardar os últimos minutos", "replay", icon="desfazer", after=self.replay_switched,
+                    tip="Deixa a tela guardada o tempo todo. Aconteceu algo legal? Aperte a tecla e salve o que já passou")
+        self.replay_place = tk.Frame(card.body, background=theme.CARD)
+        self.replay_place.pack(fill="x")
+        self.replay_changed_here()
         self.show_pending()
         self.kind_changed()
 
     def hint(self) -> str:
-        failed = self.keys.failed if self.keys else []
-        if failed:
-            return f"As teclas {' e '.join(failed)} já são usadas por outro programa. Use os botões daqui."
-        return "Clique no botão vermelho para gravar."
+        problem = self.key_problem()
+        if problem:
+            return problem.replace("Troque aqui.", "Troque em Ajustes, Teclas.")
+        if self.values["replay"]:
+            key = self.values["tecla_replay"]
+            return "Guardando a tela o tempo todo. " + (f"Para salvar o que passou, aperte {key}." if key else "Para salvar o que passou, use o botão abaixo.")
+        return "Clique no botão vermelho para gravar" + (f" ou aperte {self.values['tecla_gravar']}." if self.values["tecla_gravar"] else ".")
 
     def say(self, text: str, *, error: bool = False) -> None:
         if self.showing == "inicio":
@@ -827,31 +861,83 @@ class Foco:
         p = self.p
         page = self.new_page("Ajustes", back=self.home)
         self.showing = "ajustes"
-        page, other = self.columns(page, 760)
-        card = theme.Card(page, padx=14, pady=9)
-        card.pack(fill="x", pady=(0, p(8)))
-        self.heading(card.body, "Mouse e teclado")
-        self.switch(card.body, "Mostrar a setinha do mouse", "cursor")
-        self.switch(card.body, "Marcar onde eu clico", "cliques", tip="Aparece um círculo vermelho em cada clique")
-        self.switch(card.body, "Mostrar as teclas que eu aperto", "teclas",
+        bar = tk.Frame(page, background=theme.BG)
+        bar.pack(fill="x", pady=(0, p(10)))
+        self.part = tk.StringVar(value=self.last_part)
+        for key, text in PARTS.items():
+            ttk.Radiobutton(bar, text=text, value=key, variable=self.part, style="Segment.TRadiobutton",
+                            command=self.change_part).pack(side="left", padx=(0, p(5)))
+        {"gravar": self.adjust_record, "teclas": self.adjust_keys, "minutos": self.adjust_replay, "salvar": self.adjust_save}[self.last_part](page)
+        self.settle()
+
+    def change_part(self) -> None:
+        self.last_part = self.part.get()
+        self.adjust()
+
+    def box(self, parent, title: str = "") -> tk.Frame:
+        card = theme.Card(parent, padx=14, pady=9)
+        card.pack(fill="x", pady=(0, self.p(8)))
+        if title:
+            self.heading(card.body, title)
+        return card.body
+
+    def small(self, parent, text: str = "", variable=None) -> tk.Label:
+        label = theme.autowrap(tk.Label(parent, text=text, textvariable=variable, font=(theme.FONT, 9), background=parent.cget("background"),
+                                        foreground=theme.MUTED, justify="left", anchor="w", width=1))
+        label.pack(fill="x", pady=(0, self.p(3)))
+        return label
+
+    def adjust_record(self, page) -> None:
+        page, other = self.columns(page, 820)
+        card = self.box(page, "Mouse e teclado")
+        self.switch(card, "Mostrar a setinha do mouse", "cursor")
+        self.switch(card, "Marcar onde eu clico", "cliques", tip="Aparece um círculo em cada clique")
+        self.choose(card, "Cor do clique", "clique_cor", INKS)
+        self.choose(card, "Tamanho do clique", "clique_tamanho", CLICK_SIZES)
+        self.choose(card, "Dar zoom", "zoom", ZOOMS, "Aproxima a imagem para mostrar melhor")
+        self.choose(card, "Força do zoom", "zoom_forca", POWERS)
+        self.switch(card, "Mostrar as teclas que eu aperto", "teclas",
                     tip="Mostra só atalhos e teclas especiais, como Ctrl+C, Enter e F5. O que você digita, como senhas, nunca aparece")
-        self.choose(card.body, "Dar zoom", "zoom", ZOOMS, "Aproxima a imagem para mostrar melhor")
-        card = theme.Card(page, padx=14, pady=9)
-        card.pack(fill="x", pady=(0, p(8)))
-        self.heading(card.body, "Minha câmera")
-        self.choose(card.body, "Formato", "camera_forma", CAMERA_SHAPES)
-        self.choose(card.body, "Tamanho", "camera_tamanho", CAMERA_SIZES)
-        self.switch(card.body, "Como no espelho", "camera_espelho", tip="Desligue se for mostrar algo escrito, para não sair ao contrário")
-        card = theme.Card(other, padx=14, pady=9)
-        card.pack(fill="x", pady=(0, p(8)))
-        self.heading(card.body, "Gravação")
-        self.choose(card.body, "Esperar antes", "contagem", COUNTS, "Tempo para você se preparar")
-        self.choose(card.body, "Parar sozinho", "limite", LIMITS, "Bom para não esquecer gravando")
-        card = theme.Card(other, padx=14, pady=9)
-        card.pack(fill="x")
-        self.heading(card.body, "Onde salvar")
+        card = self.box(other, "Gravação")
+        self.choose(card, "Esperar antes", "contagem", COUNTS, "Tempo para você se preparar")
+        self.choose(card, "Parar sozinho", "limite", LIMITS, "Bom para não esquecer gravando")
+        self.switch(card, "Moldura em volta do que grava", "moldura", tip="Só você vê. Ela não sai no vídeo")
+        self.choose(card, "Cor para desenhar", "desenho_cor", INKS, "A cor que já vem escolhida ao desenhar na tela")
+        card = self.box(other, "Minha câmera")
+        self.choose(card, "Formato", "camera_forma", CAMERA_SHAPES)
+        self.choose(card, "Tamanho", "camera_tamanho", CAMERA_SIZES)
+        self.switch(card, "Como no espelho", "camera_espelho", tip="Desligue se for mostrar algo escrito, para não sair ao contrário")
+
+    def adjust_keys(self, page) -> None:
+        p = self.p
+        card = self.box(page, "Funcionam com qualquer programa aberto")
+        self.key_text = tk.StringVar(value=self.key_problem() or "Clique na tecla e aperte a nova.")
+        for name, (_number, text, _plain) in KEYS.items():
+            row = tk.Frame(card, background=theme.CARD)
+            row.pack(fill="x", pady=p(3))
+            tk.Label(row, text=text, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left", padx=(0, p(24)))
+            reels_keys.KeyButton(row, self.values[f"tecla_{name}"], lambda key, name=name: self.set_key(name, key), self.key_text.set,
+                                 waiting=self.keys_wait, empty=True).pack(side="right")
+        self.small(card, variable=self.key_text)
+        ttk.Button(page, text="Voltar às teclas originais", style="Bg.TButton", command=self.keys_back).pack(anchor="w")
+
+    def adjust_replay(self, page) -> None:
+        card = self.box(page, "Salvar os últimos minutos")
+        self.small(card, "Aconteceu algo legal e você não estava gravando? Com isto ligado, é só apertar a tecla: o Foco salva o que acabou de passar.")
+        self.switch(card, "Ligar", "replay", after=self.replay_switched)
+        self.choose(card, "Quanto tempo salvar", "replay_tempo", MINUTES, after=self.replay_changed)
+        row = tk.Frame(card, background=theme.CARD)
+        row.pack(fill="x", pady=self.p(3))
+        tk.Label(row, text="Tecla para salvar", font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left")
+        tk.Label(row, text=self.values["tecla_replay"] or reels_keys.NONE, font=theme.BODY, background=theme.CARD, foreground=theme.MUTED).pack(side="right")
+        self.small(card, "Funciona enquanto o Foco estiver aberto, mesmo minimizado. Guarda a tela inteira só no seu computador e apaga o que passou do tempo. "
+                         "O som segue as chaves da tela inicial: se “Minha voz” estiver ligada, sua voz também fica guardada.")
+
+    def adjust_save(self, page) -> None:
+        p = self.p
+        card = self.box(page, "Onde salvar")
         for kind, name in (("videos", "Vídeos"), ("fotos", "Fotos")):
-            row = tk.Frame(card.body, background=theme.CARD)
+            row = tk.Frame(card, background=theme.CARD)
             row.pack(fill="x", pady=p(3))
             tk.Label(row, text=name, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left")
             ttk.Button(row, text="Trocar", style="Compact.TButton", command=lambda kind=kind: self.change_place(kind)).pack(side="right")
@@ -859,22 +945,200 @@ class Foco:
                 back = ttk.Button(row, text="Padrão", style="Compact.TButton", command=lambda kind=kind: self.set_place(kind, ""))
                 back.pack(side="right", padx=p(6))
                 theme.tooltip(back, "Voltar a salvar em Downloads")
-            folder = tk.Label(card.body, text=short_path(motor.place(kind)), font=(theme.FONT, 9), background=theme.CARD, foreground=theme.MUTED)
+            folder = tk.Label(card, text=short_path(motor.place(kind)), font=(theme.FONT, 9), background=theme.CARD, foreground=theme.MUTED)
             folder.pack(anchor="w", pady=(0, p(3)))
             theme.tooltip(folder, str(motor.place(kind)))
         missing = [name for name in motor.PLACES.values() if name and not Path(name).is_dir()]
         if missing or reels_places.same(*motor.PLACES.values()):
-            theme.autowrap(tk.Label(card.body, text=f"Não achei {missing[0]}. Enquanto isso, salvo em Downloads." if missing else
-                                    "A pasta é a mesma, então separei em Vídeos e Fotos dentro dela.", font=(theme.FONT, 9), background=theme.CARD,
-                                    foreground=theme.MUTED, justify="left", anchor="w", width=1)).pack(fill="x", pady=(0, p(3)))
-        card = theme.Card(other, padx=14, pady=9)
-        card.pack(fill="x", pady=(p(8), 0))
-        for name, value in (("Teclas para gravar e parar", KEY_RECORD), ("Teclas para pausar", KEY_PAUSE)):
-            row = tk.Frame(card.body, background=theme.CARD)
-            row.pack(fill="x", pady=p(2))
-            tk.Label(row, text=name, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left")
-            tk.Label(row, text=value, font=theme.BODY, background=theme.CARD, foreground=theme.MUTED).pack(side="right")
+            self.small(card, f"Não achei {missing[0]}. Enquanto isso, salvo em Downloads." if missing else
+                       "A pasta é a mesma, então separei em Vídeos e Fotos dentro dela.")
+        card = self.box(page, "Aparência")
+        self.values["destaque"] = reels_prefs.get(ROOT, "destaque")
+        self.choose(card, "Cor dos botões", "destaque", theme.ACCENTS, "Vale aqui e no Reels Studio", self.accent_changed)
+        ttk.Button(page, text="Voltar tudo ao padrão", style="Bg.TButton", command=self.factory).pack(anchor="w")
+
+    def accent_changed(self) -> None:
+        reels_prefs.put(ROOT, "destaque", self.values["destaque"])
+        theme.set_accent(self.window, self.values["destaque"])
+        self.adjust()
+
+    def factory(self) -> None:
+        if not messagebox.askyesno("Foco", "Voltar todos os ajustes ao padrão?\n\nSuas gravações e fotos ficam.", default="no", parent=self.window):
+            return
+        self.values.update({**DEFAULTS, "texto": self.values["texto"], "qualidade": motor.best_quality(), "destaque": "vermelho"})
+        self.keep()
+        self.use_places()
+        self.accent_changed()
+        self.start_keys()
+        self.replay_changed()
+
+    # ---------- teclas ----------
+    def start_keys(self) -> None:
+        if self.keys is not None:
+            self.keys.stop()
+            self.keys = Hotkeys(self.events, {number: self.values[f"tecla_{name}"] for name, (number, _text, _plain) in KEYS.items()})
+            self.keys.ready.wait(1)
+
+    def keys_wait(self, on: bool) -> None:
+        """Enquanto a pessoa escolhe, as teclas de agora não podem começar uma gravação."""
+        if self.keys is None:
+            return
+        if on:
+            self.keys.stop()
+        elif not self.keys.is_alive():
+            self.start_keys()
+
+    def key_problem(self) -> str:
+        failed = self.keys.failed if self.keys else []
+        if not failed:
+            return ""
+        return (f"A tecla {failed[0]} já é usada" if len(failed) == 1 else f"As teclas {', '.join(failed)} já são usadas") + " por outro programa. Troque aqui."
+
+    def set_key(self, name: str, key: str) -> str:
+        if key:
+            problem = reels_keys.everywhere(key)
+            other = next((text for item, (_number, text, _plain) in KEYS.items() if item != name and self.values[f"tecla_{item}"] == key), None)
+            if other:
+                problem = f"{key} já serve para “{other}”. Escolha outra."
+            elif not problem and self.keys is not None:
+                if reels_keys.register(user32, 99, key):  # só testa se está livre
+                    user32.UnregisterHotKey(None, 99)
+                else:
+                    problem = f"{key} já é usada por outro programa. Escolha outra."
+            if problem:
+                return problem
+        self.values[f"tecla_{name}"] = key
+        self.keep()
+        return ""
+
+    def keys_back(self) -> None:
+        self.values.update({key: value for key, value in DEFAULTS.items() if key.startswith("tecla_")})
+        self.keep()
+        self.start_keys()
+        self.adjust()
+
+    # ---------- salvar os últimos minutos ----------
+    def replay_switched(self) -> None:
+        self.replay_wait = 0.0
+        if self.showing == "inicio":
+            self.replay_changed_here()
+            self.say(self.hint())
+
+    def replay_changed(self) -> None:
+        self.end_replay()  # começa de novo com o tamanho novo
+        self.replay_wait = 0.0
+
+    def replay_changed_here(self) -> None:
+        for child in self.replay_place.winfo_children():
+            child.destroy()
+        self.replay_place.configure(height=1)
+        if self.values["replay"]:
+            row = tk.Frame(self.replay_place, background=theme.CARD)
+            row.pack(fill="x", pady=(self.p(2), self.p(4)))
+            ttk.Button(row, text="Salvar agora", style="Compact.TButton", command=self.save_replay).pack(side="right")
+            box = self.picker(row, "replay_tempo", MINUTES, 13, self.replay_changed)
+            box.pack(side="left", padx=(self.p(30), 0))
+            theme.tooltip(box, "Quanto tempo guardar e salvar")
         self.settle()
+
+    def watch_replay(self) -> None:
+        """Liga, desliga e religa a gravação de fundo. Durante uma gravação normal ela para, para não pesar duas vezes."""
+        if self.replay is not None and not self.replay.thread.is_alive():
+            error = self.replay.error or self.replay.note
+            self.end_replay()
+            self.replay_wait = time.monotonic() + 30  # tela bloqueada, por exemplo: tenta de novo depois
+            if error and self.replay_error != error:
+                self.replay_error = error
+                self.say(error, error=True)
+        wanted = self.values["replay"] and self.recorder is None and self.counter is None
+        if not wanted:
+            self.end_replay()
+        elif self.replay is None and not self.replay_starting and time.monotonic() >= self.replay_wait:
+            self.replay_starting = True
+            options, keep = self.options(), self.values["replay_tempo"]
+
+            def work() -> None:
+                try:
+                    import foco_replay
+                    if not self.replay_clean:
+                        self.replay_clean = True
+                        foco_replay.sweep_leftovers(ROOT)
+                    self.events.put(("replay", foco_replay.Replay(ROOT, motor.monitors()[0], options, keep)))
+                except Exception as exc:
+                    self.events.put(("replay", str(exc) if isinstance(exc, motor.FocoError) else "Não consegui guardar os últimos minutos agora."))
+
+            Thread(target=work, daemon=True).start()
+
+    def end_replay(self, wait: bool = False) -> None:
+        """Para e apaga o que estava guardado, depois de terminar um salvamento em andamento."""
+        old, self.replay = self.replay, None
+        if old is None:
+            return
+
+        def work() -> None:
+            with self.replay_lock:
+                old.stop()
+                old.thread.join(12)
+                shutil.rmtree(old.folder, ignore_errors=True)
+
+        worker = Thread(target=work, daemon=not wait)
+        worker.start()
+        if wait:
+            worker.join(15)
+
+    def save_replay(self) -> None:
+        if self.recorder is not None:
+            self.toast("Você já está gravando. Pare a gravação para salvar.")
+            return
+        if self.replay is None:
+            self.toast("Ainda não tem nada guardado. Espere um pouquinho." if self.values["replay"] else
+                       "Ligue “Guardar os últimos minutos” no Foco primeiro.")
+            return
+        if self.replay_saving:
+            return
+        self.replay_saving, replay, seconds = True, self.replay, self.values["replay_tempo"]
+        self.toast("Salvando…")
+
+        def work() -> None:
+            try:
+                with self.replay_lock:
+                    folder = replay.take(seconds)
+                result = motor.finish(ROOT, folder)
+                self.events.put(("replay_salvo", (f"Salvei! Vídeo de {motor.clock(result.seconds)} em {result.path.parent}", False)))
+            except Exception as exc:
+                if not isinstance(exc, motor.FocoError):
+                    (ROOT / "foco_erro.log").write_text(traceback.format_exc(), encoding="utf-8")
+                self.events.put(("replay_salvo", (str(exc) if isinstance(exc, motor.FocoError) else "Não consegui salvar. Tente de novo.", True)))
+
+        Thread(target=work, daemon=True).start()
+
+    def toast(self, text: str) -> None:
+        """Aviso que some sozinho e não tira a pessoa do jogo nem do programa."""
+        if self.note_box is not None:
+            self.note_box.destroy()
+        p = self.p
+        box = self.note_box = tk.Toplevel(self.window, background=theme.EDGE)
+        box.withdraw()
+        box.overrideredirect(True)
+        box.attributes("-topmost", True)
+        tk.Label(box, text=text, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT, padx=p(16), pady=p(12), wraplength=p(320),
+                 justify="left").pack(padx=1, pady=1)
+        box.update_idletasks()
+        x, y, width, height = motor.monitors()[0].rect
+        box.geometry(f"{x + width - box.winfo_reqwidth() - p(20):+d}{y + p(20):+d}")
+        window = handle(box)
+        user32.SetWindowLongW(window, -20, user32.GetWindowLongW(window, -20) | 0x08000080)  # sem foco e fora do Alt+Tab
+        private(box)
+        user32.ShowWindow(ctypes.c_void_p(window), 4)  # mostra sem ativar
+        box.deiconify()
+
+        def gone() -> None:
+            if self.note_box is box:
+                self.note_box = None
+            if box.winfo_exists():
+                box.destroy()
+
+        self.window.after(3500, gone)
 
     def use_places(self) -> None:
         motor.PLACES.update(videos=self.values["pasta_videos"], fotos=self.values["pasta_fotos"])
@@ -1066,7 +1330,9 @@ class Foco:
                              quality=values["qualidade"], size=values["tamanho"], keys=values["teclas"],
                              camera=values["camera_codigo"] if values["camera"] and self.cameras else "",
                              camera_size=values["camera_tamanho"], camera_shape=values["camera_forma"], camera_mirror=values["camera_espelho"],
-                             camera_x=values["camera_x"], camera_y=values["camera_y"])
+                             camera_x=values["camera_x"], camera_y=values["camera_y"], click_color=values["clique_cor"],
+                             click_size={"pequeno": 0.65, "medio": 1.0, "grande": 1.6}[values["clique_tamanho"]],
+                             zoom_power={"fraco": 0.5, "medio": 1.0, "forte": 1.6}[values["zoom_forca"]])
 
     def draw_area(self) -> None:
         self.window.withdraw()
@@ -1155,7 +1421,7 @@ class Foco:
         if self.has_text():
             self.open_text(self.recorder)
             self.show_text()
-        if source.kind != "janela":
+        if source.kind != "janela" and self.values["moldura"]:
             self.border = Border(self, source.rect, inside=source.kind == "tela")
 
     def toggle_pause(self) -> None:
@@ -1491,6 +1757,24 @@ class Foco:
 
         Thread(target=work, daemon=True).start()
 
+    def photo_key(self) -> None:
+        """A tecla da foto não abre nem esconde a janela: fotografa o que está na frente."""
+        if self.busy or self.counter is not None:
+            return
+        cursor = self.values["cursor"]
+        try:
+            source = self.recorder.source if self.recorder is not None else self.source() if self.showing == "inicio" else motor.monitors()[0]
+        except motor.FocoError:
+            source = motor.monitors()[0]
+
+        def work() -> None:
+            try:
+                self.events.put(("foto_tecla", f"Foto salva em {motor.snapshot(ROOT, source, cursor=cursor).parent}"))
+            except (motor.FocoError, OSError):
+                self.events.put(("foto_tecla", "Não consegui salvar a foto. Tente de novo."))
+
+        Thread(target=work, daemon=True).start()
+
     # ---------- rotina ----------
     def poll(self) -> None:
         try:
@@ -1506,6 +1790,7 @@ class Foco:
                 self.recorded()
             else:
                 self.bar.refresh()
+        self.watch_replay()
         self.listen(self.meter is not None and self.recorder is None and self.counter is None and self.window.state() == "normal")
         self.watch_camera(self.eye_view is not None and self.recorder is None and self.counter is None and self.window.state() == "normal")
         if self.meter is not None and self.ear is not None:
@@ -1521,6 +1806,12 @@ class Foco:
         if kind == "tecla":
             if value == 2:
                 self.toggle_pause()
+            elif value == 3:
+                self.save_replay()
+            elif value == 4:
+                self.photo_key()
+            elif value == 5:
+                self.toggle_drawing()
             elif self.counter is not None:
                 self.cancel_count()
             elif self.recorder is not None:
@@ -1529,6 +1820,23 @@ class Foco:
                 if self.showing in ("resultado", "ajustes", "texto", "cortar", "outro"):
                     self.home()
                 self.begin()
+        elif kind == "replay":
+            self.replay_starting = False
+            if isinstance(value, str):
+                self.replay_wait = time.monotonic() + 30
+                if self.replay_error != value:
+                    self.replay_error = value
+                    self.say(value, error=True)
+            else:
+                self.replay = value
+                if not self.values["replay"]:
+                    self.end_replay()
+        elif kind == "replay_salvo":
+            self.replay_saving = False
+            self.toast(value[0])
+            self.say(value[0], error=value[1])
+        elif kind == "foto_tecla":
+            self.toast(value)
         elif kind == "atalho":
             self.say(self.hint(), error=True)
         elif kind == "mics":
@@ -1579,7 +1887,12 @@ class Foco:
         if self.busy == "salvando":
             messagebox.showinfo("Foco", "Ainda estou salvando o vídeo. Espere terminar para fechar.", parent=self.window)
             return
+        if self.replay is not None and not messagebox.askyesno(
+                "Foco", "Fechar o Foco para de guardar os últimos minutos.\n\nFechar mesmo assim? Se escolher Não, ele só minimiza.", parent=self.window):
+            self.window.iconify()
+            return
         self.window.after_cancel(self.timer)
+        self.end_replay(wait=True)
         self.listen(False)
         if self.eye is not None:
             self.eye.stop()

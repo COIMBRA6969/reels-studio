@@ -20,6 +20,8 @@ PREFS = {
     "pasta_videos": ("", None),           # onde salvar; vazia = a pasta do app (reels_places)
     "pasta_fotos": ("", None),
     "pastas_antigas": ("", None),         # separadas por |
+    "teclas": ("", None),                 # em JSON, só as trocadas (reels_keys)
+    "destaque": ("vermelho", ("vermelho", "azul", "roxo", "rosa", "verde")),  # cor dos botões
     "copia_pasta": ("", None),            # pasta para uma cópia dos prontos; vazia = não copiar
     "modo_leve": ("auto", ("auto", "ligado", "desligado")),
     "foto_formato": ("jpg", ("jpg", "png")),  # antigo: agora a pergunta aparece ao salvar
@@ -33,7 +35,7 @@ PREFS = {
 LEFTOVERS = ("ajuste_", "apoio_", ".apoio_", "aovivo_", "capa_", "caption_", "commons_download_", "conferir_",
              "corte_", "denoise_", "edicao_", "estilo_legenda_", "figurinhas_", "filtro_", "foto_ia_",
              "foto_reacao_", "guardando_", "importar_", "instagram_", "leitura_legenda_", "narracao_", "previa_",
-             "reel_", "reels_conferir_", "reels_lado_", ".reels_ref_", "referencia_", "revisar_", "roteiro_",
+             "reel_", "replay_", "reels_conferir_", "reels_lado_", ".reels_ref_", "referencia_", "revisar_", "roteiro_",
              "social_", "stems_", "voz_")
 
 

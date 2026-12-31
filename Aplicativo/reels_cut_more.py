@@ -342,12 +342,14 @@ class More:
 
     def pick_picture(self) -> None:
         name = filedialog.askopenfilename(parent=self.window, title="Escolha a imagem ou o logo", filetypes=PICTURES)
-        if not name:
-            return
-        if not stickers.picture_ok(name):
+        if name:
+            self.add_picture(name)
+
+    def add_picture(self, name) -> None:
+        if not stickers.picture_ok(str(name)):
             self.fail("Não consegui abrir essa imagem.")
             return
-        self.add_sticker("imagem", name)
+        self.add_sticker("imagem", str(name))
 
     def add_brand(self) -> None:
         """O logo e o @ guardados em "Minha marca", no vídeo inteiro."""

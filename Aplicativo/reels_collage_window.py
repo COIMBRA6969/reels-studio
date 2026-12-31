@@ -87,6 +87,7 @@ class CollageWindow:
         theme.fit(top, parent=parent)
         top.deiconify()
         self.poll()
+        top.take = lambda photos, _videos, _sounds: bool(photos) and not self.busy and (self.load(photos) or True)
         if names:
             self.load(names)
 
