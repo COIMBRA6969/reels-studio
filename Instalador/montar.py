@@ -84,16 +84,18 @@ def main():
     installer = compile_exe("Instalador")
     files = contents()
     private = re.compile(re.escape(os.environ["USERNAME"]).encode() + rb"[\\/@]|Users[\\/]+" + re.escape(os.environ["USERNAME"]).encode(), re.I)
+    plain = os.environ["USERNAME"].lower().encode()  # a busca simples é muito mais rápida; a completa só confirma
     unique, order, suspects = {}, [], []
 
     def inspect(pair):
         there, path = pair
         digest, tail = hashlib.sha256(), b""
         found = False
+        room = min(BLOCK, path.stat().st_size + 1)  # pedir 32 MB por arquivo pequeno deixava a montagem 10 vezes mais lenta
         with open(path, "rb") as source:
-            while chunk := source.read(BLOCK):
+            while chunk := source.read(room):
                 digest.update(chunk)
-                found = found or bool(private.search(tail + chunk))
+                found = found or plain in (tail + chunk).lower() and bool(private.search(tail + chunk))
                 tail = chunk[-64:]
         return there, path, path.stat().st_size, digest.hexdigest(), found
 
@@ -127,7 +129,7 @@ def main():
         for digest in order:
             check = hashlib.sha256()
             with open(unique[digest][0], "rb") as source:
-                while piece := source.read(BLOCK - len(waiting)):
+                while piece := source.read(min(BLOCK - len(waiting), unique[digest][1] + 1)):
                     check.update(piece)
                     waiting += piece
                     if len(waiting) == BLOCK:
