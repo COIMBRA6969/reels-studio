@@ -29,7 +29,7 @@ import re
 import secrets
 import shutil
 import subprocess
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 import time
 import uuid
 
@@ -570,6 +570,7 @@ _chosen: dict[str, str] = {}
 
 
 _direct: dict[str, str] = {}
+_probing = RLock()
 MATRICES = {"smpte170m": (0.299, 0.114), "bt709": (0.2126, 0.0722)}
 
 
@@ -587,40 +588,42 @@ def direct(root: Path) -> str:
 
     Devolve o padrão de cor que esta placa usa, medido numa imagem de teste, ou "" quando ela não faz isso.
     """
-    key = str(root)
-    if key not in _direct:
-        _direct[key] = ""
-        red, green, blue = 208 / 255, 32 / 255, 32 / 255
-        try:
-            made = _call([_tool(root), "-v", "error", "-init_hw_device", "d3d11va=tela", "-filter_hw_device", "tela", "-f", "lavfi", "-i",
-                          "color=0xd02020:s=640x360:r=30:d=0.5", "-vf", "format=bgra,hwupload", *_straight(4_000_000), "-f", "matroska", "-"], timeout=15)
-            raw = subprocess.run([_tool(root), "-v", "error", "-i", "-", "-f", "rawvideo", "-"], input=made, capture_output=True,
-                                 timeout=15, creationflags=NO_WINDOW).stdout[-640 * 360 * 3 // 2:]
-            seen = raw[640 * 180 + 320], raw[640 * 360 + 320 * 90 + 160], raw[640 * 360 + 320 * 270 + 160]
-            for name, (kr, kb) in MATRICES.items():
-                light = kr * red + (1 - kr - kb) * green + kb * blue
-                right = 16 + 219 * light, 128 + 112 * (blue - light) / (1 - kb), 128 + 112 * (red - light) / (1 - kr)
-                if max(abs(a - b) for a, b in zip(seen, right)) < 4:
-                    _direct[key] = name
-        except (FocoError, subprocess.SubprocessError, OSError, IndexError):
-            pass
-    return _direct[key]
+    with _probing:  # quem perguntar durante o teste espera a resposta, em vez de ouvir "não"
+        key = str(root)
+        if key not in _direct:
+            _direct[key] = ""
+            red, green, blue = 208 / 255, 32 / 255, 32 / 255
+            try:
+                made = _call([_tool(root), "-v", "error", "-init_hw_device", "d3d11va=tela", "-filter_hw_device", "tela", "-f", "lavfi", "-i",
+                              "color=0xd02020:s=640x360:r=30:d=0.5", "-vf", "format=bgra,hwupload", *_straight(4_000_000), "-f", "matroska", "-"], timeout=15)
+                raw = subprocess.run([_tool(root), "-v", "error", "-i", "-", "-f", "rawvideo", "-"], input=made, capture_output=True,
+                                     timeout=15, creationflags=NO_WINDOW).stdout[-640 * 360 * 3 // 2:]
+                seen = raw[640 * 180 + 320], raw[640 * 360 + 320 * 90 + 160], raw[640 * 360 + 320 * 270 + 160]
+                for name, (kr, kb) in MATRICES.items():
+                    light = kr * red + (1 - kr - kb) * green + kb * blue
+                    right = 16 + 219 * light, 128 + 112 * (blue - light) / (1 - kb), 128 + 112 * (red - light) / (1 - kr)
+                    if max(abs(a - b) for a, b in zip(seen, right)) < 4:
+                        _direct[key] = name
+            except (FocoError, subprocess.SubprocessError, OSError, IndexError):
+                pass
+        return _direct[key]
 
 
 def encoder(root: Path) -> str:
     """A placa de vídeo codifica quando consegue de verdade; senão, o processador."""
-    key = str(root)
-    if key not in _chosen:
-        _chosen[key] = "libx264"
-        for name in ("h264_nvenc", "h264_qsv", "h264_amf"):
-            try:
-                _call([_tool(root), "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=0.3", *_codec(name, 0, "boa"),
-                       *_COLOUR, "-f", "null", "-"], timeout=15)
-                _chosen[key] = name
-                break
-            except (FocoError, subprocess.SubprocessError, OSError):
-                continue
-    return _chosen[key]
+    with _probing:  # quem perguntar durante o teste espera a resposta, em vez de ouvir "não"
+        key = str(root)
+        if key not in _chosen:
+            _chosen[key] = "libx264"
+            for name in ("h264_nvenc", "h264_qsv", "h264_amf"):
+                try:
+                    _call([_tool(root), "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:r=30:d=0.3", *_codec(name, 0, "boa"),
+                           *_COLOUR, "-f", "null", "-"], timeout=15)
+                    _chosen[key] = name
+                    break
+                except (FocoError, subprocess.SubprocessError, OSError):
+                    continue
+        return _chosen[key]
 
 
 class _Job:
@@ -950,6 +953,7 @@ class Recorder:
         self.data["trechos"].append(piece)
         # A captura de janela do Windows às vezes demora a acordar; recomeçar é mais rápido do que esperar.
         tries, deadline = (4, 3) if self.source.kind == "janela" else (1, 12)
+        slow = self.source.kind == "janela"  # a janela pode só ter demorado: tenta a placa mais uma vez
         while True:
             if self.asleep():  # minimizado, o Windows não entrega imagem nenhuma
                 user32.ShowWindow(self.source.hwnd, 9)
@@ -969,6 +973,9 @@ class Recorder:
             self.process.kill()
             self.process.wait(5)
             (self.folder / "erro.txt").write_text("\n".join(log), encoding="utf-8")
+            if slow and "h264_mf" in command:
+                slow = False
+                continue
             if not self.plain and "h264_mf" in command:
                 self.plain = True  # a placa não deu conta: tenta de novo com o processador
                 continue
