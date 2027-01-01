@@ -828,9 +828,9 @@ def save(image: Image.Image, folder: Path, png: bool = False, quality: int = 95)
 
 
 # ---------------------------------------------------------------- filtro para vídeo
-def write_cube(name: str, strength: int, path: Path) -> Path:
+def write_cube(name: str, strength: int, path: Path, **tone) -> Path:
     """Grava o filtro como tabela .cube, que o FFmpeg lê com lut3d. A vinheta não entra."""
-    table = np.asarray(_table(name, strength).table, dtype=np.float32).reshape(-1, 3)
+    table = np.asarray(_table(name, strength, **tone).table, dtype=np.float32).reshape(-1, 3)
     lines = [f"LUT_3D_SIZE {GRID}", *(f"{red:.6f} {green:.6f} {blue:.6f}" for red, green, blue in table)]
     Path(path).write_text("\n".join(lines) + "\n", encoding="ascii")
     return Path(path)

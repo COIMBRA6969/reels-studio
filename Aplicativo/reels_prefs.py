@@ -26,7 +26,6 @@ PREFS = {
     "modo_leve": ("auto", ("auto", "ligado", "desligado")),
     "foto_formato": ("jpg", ("jpg", "png")),  # antigo: agora a pergunta aparece ao salvar
     "salvar_como": ("", None),            # últimas respostas de reels_save_window, em JSON
-    "modo_tela": ("facil", ("facil", "expert")),  # reels_modes
     "letras": ("normal", ("normal", "grande")),
     "figurinha_tom": ("", ("", *(chr(code) for code in range(0x1F3FB, 0x1F400)))),
     "figurinhas_usadas": ("", None),

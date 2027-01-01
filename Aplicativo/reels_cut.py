@@ -55,6 +55,9 @@ class CutError(CompareError):
     """Mensagem pronta para mostrar à pessoa."""
 
 
+TONES = ("strength", "exposure", "brightness", "contrast", "highlights", "shadows", "saturation", "warmth", "tint", "haze", "fade")
+
+
 @dataclass(frozen=True)
 class Look:
     """Ajustes do vídeo cortado. O padrão não muda nada."""
@@ -65,6 +68,7 @@ class Look:
     flip: bool = False
     volume: int = 100  # 0 a 200
     filter: str = "Original"
+    tone: tuple = ()  # (("brightness", 20), ...): os ajustes de cor à mão; nomes em TONES
     fade: bool = False
     clean: bool = False  # reduzir ruído da voz
     texts: tuple = ()  # reels_cut_extra.Title
@@ -106,6 +110,7 @@ class Look:
         if (self.speed not in SPEEDS or self.fit not in ("cover", "blur", "black", "white")
                 or self.ratio not in reels_photo_edit.RATIOS and self.ratio not in reels_formats.POSTS
                 or self.turns not in (0, 1, 2, 3) or not 0 <= self.volume <= 200
+                or any(name not in TONES or not -100 <= value <= 100 for name, value in self.tone)
                 or self.filter not in reels_photo_edit.FILTERS or len(self.texts) > extra.MAX_TEXTS
                 or self.join_fit not in ("blur", "cover") or self.transition not in join.TRANSITIONS
                 or len(self.more) >= join.MAX_VIDEOS or len(self.stickers) > stickers.MAX_STICKERS
@@ -451,6 +456,18 @@ def _framing(source: tuple[int, int], first: tuple[int, int], look: Look) -> lis
             f"[blurred][scene]overlay={left}:{top},format=yuv420p"]
 
 
+def colored(look: Look) -> bool:
+    return look.filter != "Original" or any(name != "strength" and value for name, value in look.tone)
+
+
+def tinted(image, look: Look):
+    """A cor do vídeo salvo, num quadro da prévia: a mesma tabela."""
+    if not colored(look):
+        return image
+    tone = dict(look.tone)
+    return image.filter(reels_photo_edit._table(look.filter, tone.pop("strength", 100), **tone))
+
+
 def _look_filters(root: Path, size: tuple[int, int], look: Look, folder: Path) -> list[str]:
     """Giro, formato e filtro de cor. O filtro fica em ``folder``, que precisa ser a pasta atual do FFmpeg."""
     parts = []
@@ -477,8 +494,9 @@ def _look_filters(root: Path, size: tuple[int, int], look: Look, folder: Path) -
                          f"[front]scale={inner_wide}:{inner_tall},setsar=1[scene];"
                          f"[blurred][scene]overlay={(wide - inner_wide) // 4 * 2}:{(tall - inner_tall) // 4 * 2},"
                          "format=yuv420p")
-    if look.filter != "Original":
-        reels_photo_edit.write_cube(look.filter, 100, Path(folder) / "filtro.cube")
+    if colored(look):
+        tone = dict(look.tone)
+        reels_photo_edit.write_cube(look.filter, tone.pop("strength", 100), Path(folder) / "filtro.cube", **tone)
         parts.append("scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd+full_chroma_int,"
                      "format=gbrp,lut3d=file=filtro.cube,"
                      "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p,"
@@ -507,7 +525,7 @@ def _geometry(root: Path, sources, index: int, look: Look, folder: Path) -> list
     """Giro e formato de um vídeo juntado, direto para o quadro do vídeo pronto."""
     first = sources[0].size
     if sources[index].size == first:
-        parts = _look_filters(root, first, replace(look, filter="Original"), folder)
+        parts = _look_filters(root, first, replace(look, filter="Original", tone=()), folder)
         return [part.replace("[back]", f"[back{index}]").replace("[front]", f"[front{index}]")
                     .replace("[blurred]", f"[blurred{index}]").replace("[scene]", f"[scene{index}]")
                 for part in parts]

@@ -27,6 +27,7 @@ import reels_photo_edit
 import reels_stickers as stickers
 import reels_sheet
 import reels_theme as theme
+import reels_tiles
 
 PICTURES = [("Imagens", ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.bmp", "*.gif")), ("Todos os arquivos", "*.*")]
 JOIN_TYPES = [("Vídeos", ("*.mp4", "*.mov", "*.mkv", "*.webm")), ("Todos os arquivos", "*.*")]
@@ -69,19 +70,16 @@ class More:
 
     def pair(self, parent, names, actions, **pack):
         row = self.keep(tk.Frame(parent, bg=theme.BG), **pack)
-        for column, (name, action) in enumerate(zip(names, actions)):
-            made = self.studio.button(row, name, action, style="Bg.Ghost.TButton")
-            made.grid(row=0, column=column, sticky="ew")
-            row.grid_columnconfigure(column, weight=1, uniform="pair")
-            self.controls.append(made)
+        made = reels_tiles.tools(row, zip(names, actions))
+        self.controls.extend(made)
         return row
 
     # -- legenda -------------------------------------------------------------
     def draw_caption_section(self, tab) -> None:
         px = self.studio.px
-        self.heading(tab, "Legenda da fala")
         self.listen_video_button = self.press(tab, "Escrever o que eu falo", self.write_captions)
-        self.press(tab, "Cobrir palavrões…", self.open_censor, style="Bg.TButton", pady=(px(4), 0))
+        self.press(tab, "Escrever a legenda à mão", self.type_caption)
+        self.press(tab, "Cobrir palavrões…", self.open_censor)
         box = self.caption_box = tk.Frame(tab, bg=theme.BG)
         self.caption_count = tk.StringVar(master=tab)
         self.keep(self.studio.flow(box, variable=self.caption_count, bg=theme.BG), pady=(px(4), 0))
@@ -123,7 +121,7 @@ class More:
         self.caption_count.set(f"{count} frase{'s' if count != 1 else ''}. Arraste a legenda no vídeo "
                                "para mudar de lugar.")
         if count:
-            self.caption_box.pack(fill="x", after=self.listen_video_button)
+            self.caption_box.pack(fill="x", after=self.listen_video_button.master)
         else:
             self.caption_box.pack_forget()
             self.caption_panel.pack_forget()
@@ -182,7 +180,7 @@ class More:
             return
         self.show_captions()
         if self.unheard():
-            self.status.set("Esse pedaço ainda não tem legenda. Em Textos, clique em “Escrever o que falta”.")
+            self.status.set("Esse pedaço ainda não tem legenda. Em Legendas, clique em “Escrever o que falta”.")
 
     def drop_captions(self) -> None:
         if self.ready() and messagebox.askyesno("Legenda", "Apagar a legenda inteira?", parent=self.window):
@@ -197,7 +195,25 @@ class More:
                 self.caption_window.destroy()
             self.caption_window = None
 
-    def edit_captions(self) -> None:
+    def type_caption(self) -> None:
+        """Uma frase nova no ponto em que o vídeo está, para quem não quer a IA."""
+        if not self.ready():
+            return
+        self.player._pause()
+        start = min(self.player.position, max(0.0, self.duration - .5))
+        if any(phrase.start <= start < phrase.end for phrase in self.phrases):
+            self.status.set("Aqui já tem uma frase. Pare o vídeo em outro ponto, ou clique em Corrigir.")
+            return
+        end = min([start + 2.5, self.duration, *(phrase.start for phrase in self.phrases if phrase.start > start)])
+        self.remember()
+        if not self.phrases:
+            self.heard = tuple(self.kept())
+        self.phrases = sorted([*self.phrases, layers.Phrase(start, end, "Escreva aqui")], key=lambda phrase: phrase.start)
+        self.show_captions()
+        self.change()
+        self.edit_captions(next(index for index, phrase in enumerate(self.phrases) if phrase.start == start))
+
+    def edit_captions(self, first: int = 0) -> None:
         if not self.ready() or not self.phrases:
             return
         self.close_captions()
@@ -269,9 +285,11 @@ class More:
         entry.bind("<KeyRelease>", typed)
         self.studio.button(foot, "Apagar esta frase", erase, style="Bg.TButton").pack(side="left")
         self.studio.button(foot, "Pronto", window.destroy, style="Bg.Primary.TButton").pack(side="right")
-        fill()
+        fill(first)
         theme.fit(window, 520, 480, parent=self.studio.window)
+        picked()
         entry.focus_set()
+        entry.select_range(0, "end")
 
     def shown_caption(self) -> str:
         """A frase que a prévia mostra agora."""
@@ -289,23 +307,20 @@ class More:
         px = self.studio.px
         self.heading(tab, "Colar no vídeo")
         grid = self.keep(tk.Frame(tab, bg=theme.BG))
-        self.add_sticker_buttons = []
-        for index, (name, kind) in enumerate(stickers.KINDS.items()):
-            made = self.studio.button(grid, name, lambda kind=kind: self.add_sticker(kind), style="Bg.TButton")
-            made.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, px(3)), pady=(0, px(3)))
+        self.add_sticker_buttons = reels_tiles.tools(grid, (
+            ("Emoji…", self.pick_emoji), ("Imagem ou logo…", self.pick_picture), ("Minha marca", self.add_brand),
+            ("Esconder rosto, placa ou nome", lambda: self.add_sticker("esconder"))))
+        self.heading(tab, "Formas")
+        grid = self.keep(tk.Frame(tab, bg=theme.BG))
+        self.shape_pictures = []
+        for index, (name, kind) in enumerate((name, kind) for name, kind in stickers.KINDS.items() if kind != "esconder"):
+            picture = theme.photo(self.window, stickers.drawn(kind, "", "#ff3b3b", 0, px(28)))
+            self.shape_pictures.append(picture)
+            made = ttk.Button(grid, image=picture, command=lambda kind=kind: self.add_sticker(kind), style="Bg.Tool.TButton", cursor="hand2")
+            made.grid(row=index // 5, column=index % 5, sticky="nsew", padx=1, pady=1)
+            theme.tooltip(made, name)
+            grid.grid_columnconfigure(index % 5, weight=1, uniform="sticker")
             self.add_sticker_buttons.append(made)
-        others = (("Emoji…", self.pick_emoji), ("Imagem ou logo…", self.pick_picture))
-        for offset, (name, action) in enumerate(others, len(stickers.KINDS)):
-            made = self.studio.button(grid, name, action, style="Bg.TButton")
-            wide = 2 if name.startswith("Imagem") else 1
-            made.grid(row=offset // 2 + (wide > 1), column=offset % 2 if wide == 1 else 0, columnspan=wide,
-                      sticky="ew", padx=(0, px(3)), pady=(0, px(3)))
-            self.add_sticker_buttons.append(made)
-        brand = self.studio.button(grid, "Minha marca", self.add_brand, style="Bg.TButton")
-        brand.grid(row=99, column=0, columnspan=2, sticky="ew", padx=(0, px(3)), pady=(0, px(3)))
-        self.add_sticker_buttons.append(brand)
-        for column in (0, 1):
-            grid.grid_columnconfigure(column, weight=1, uniform="sticker")
         self.controls.extend(self.add_sticker_buttons)
         self.sticker_var = tk.IntVar(master=tab, value=0)
         self.sticker_list = self.keep(tk.Frame(tab, bg=theme.BG), pady=(px(6), 0))
@@ -752,6 +767,7 @@ class More:
         self.fade_var.set(look.fade)
         self.clean_var.set(look.clean)
         self.filter_var.set(look.filter)
+        self.load_tone(look.tone)
         self.volume_var.set(look.volume)
         self.apply_extras(look)
         self.texts, self.chosen_text = list(look.texts), 0
@@ -786,7 +802,7 @@ class More:
         self.draw_texts()
         self.draw_stickers()
         self.show_captions()
-        self.tab.set(state.get("tab", "menu" if self.easy else "cortar"))
+        self.tab.set(state.get("tab", "cortar"))
         self.show_tab()
         self.look = reels_cut.Look()
         self.change()

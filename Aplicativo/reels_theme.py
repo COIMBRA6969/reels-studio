@@ -161,14 +161,21 @@ GLYPHS = {"home": 0xE80F, "script": 0xE70F, "video": 0xE714, "library": 0xE8F1, 
           "cut": 0xE8C6, "settings": 0xE713, "record": 0xE7C8, "add": 0xE710, "play": 0xE768, "delete": 0xE74D,
           "rename": 0xE8AC, "folder": 0xE8B7, "refresh": 0xE72C, "undo": 0xE7A7, "sticker": 0xE76E,
           "share": 0xE72D, "check": 0xE73E, "music": 0xE8D6, "save": 0xE74E, "up": 0xE74A, "down": 0xE74B,
-          "picture": 0xE91B, "compare": 0xE89A, "screen": 0xE7F4, "calendar": 0xE787}
+          "picture": 0xE91B, "compare": 0xE89A, "screen": 0xE7F4, "calendar": 0xE787,
+          "magic": 0xE734, "light": 0xE706, "person": 0xE77B, "crop": 0xE7A8, "letters": 0xE8D2, "eraser": 0xE75C, "grid": 0xE80A,
+          "captions": 0xE7F0, "palette": 0xE790, "effects": 0xE81E, "speed": 0xEC4A, "before": 0xE892, "after": 0xE893, "open": 0xE70D, "close": 0xE70E}
 _FONTS: dict = {}
+DRAWN = None
 
 
 def glyph(name: str, color: str, size: int, gap: int = 0) -> Image.Image | None:
     """Ícone de `size` pixels com um respiro de `gap` à direita; None se a fonte faltar."""
     from PIL import ImageFont
 
+    if name not in GLYPHS:  # reels_tiles desenha o que a fonte não tem
+        image = Image.new("RGBA", (size + gap, size), (0, 0, 0, 0))
+        image.paste(DRAWN(name, color, size), (0, 0))
+        return image
     if size not in _FONTS:
         try:
             path = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "segmdl2.ttf"
@@ -347,12 +354,12 @@ class _Theme:
         self.style.map(style, foreground=[("disabled", globals()[fg_disabled])],
                        background=[("disabled", globals()[bg]), ("active", globals()[bg])])
 
-    def toggle(self, style, *, padding, font=BOLD, bg="CARD", idle="RAISED"):
+    def toggle(self, style, *, padding, font=BOLD, bg="CARD", idle="RAISED", chosen=("ACCENT_SOFT", "ACCENT_MARK")):
         element = "R" + style.replace(".", "_")
         if not self.painting:
             self.box(element, [("selected disabled", "RAISED", "EDGE", 1), ("disabled", idle, None, 1),
                                ("focus selected", "ACCENT_SOFT", "RING", 2),
-                               ("selected", "ACCENT_SOFT", "ACCENT_MARK", 1.5), ("focus", idle, "RING", 2),
+                               ("selected", *chosen, 1.5), ("focus", idle, "RING", 2),
                                ("active", "HOVER", None, 1), ("", idle, None, 1)], 9, 72, bg)
             self.button_layout(style, element, "Radiobutton")
         self.style.configure(style, font=font, foreground=MUTED, background=globals()[bg], anchor="center",
@@ -438,6 +445,11 @@ class _Theme:
         self.button("Chip.TButton", "CARD", "HOVER", "PRESSED", "CARD", "BORDER", padding=(4, 6))
         self.button("Selected.Chip.TButton", "ACCENT_SOFT", "ACCENT_SOFT", "PRESSED", "CARD", "ACCENT_MARK",
                     padding=(4, 6))
+        self.button("Bg.Tool.TButton", "BG", "RAISED", "PRESSED", "BG", font=BODY, padding=(4, 6), bg="BG")
+        self.toggle("Bg.Tile.TRadiobutton", padding=(2, 6), bg="BG", font=BODY, idle="BG", chosen=("RAISED", None))
+        self.style.map("Bg.Tile.TRadiobutton", foreground=[("disabled", DISABLED), ("selected", ACCENT_MARK), ("", TEXT)])
+        self.style.configure("Bg.Tile.TRadiobutton", justify="center")
+        self.style.configure("Bg.Tool.TButton", justify="center")
         self.button("Bg.Niche.TButton", "RAISED", "HOVER", "PRESSED", "PRESSED", "BORDER", padding=(10, 4), bg="BG")
         self.button("Item.TButton", "CARD", "HOVER", "PRESSED", "CARD", padding=(4, 6))  # linha de uma lista aberta
         self.button("Outline.TButton", "ACCENT_SOFT", "HOVER", "PRESSED", "PRESSED", "ACCENT_MARK", padding=(8, 6))

@@ -34,6 +34,7 @@ import reels_prefs
 import reels_preview
 import reels_voice
 import reels_theme as theme
+import reels_tiles
 
 MAX_SOUNDS = 20
 MAX_SPEECHES = 80
@@ -217,18 +218,7 @@ class Extras:
     # -- montagem ------------------------------------------------------------
     def fold(self, parent, title: str) -> tk.Frame:
         """Um assunto que fica recolhido até a pessoa querer."""
-        box = tk.Frame(parent, bg=theme.BG)
-
-        def toggle() -> None:
-            if box.winfo_manager():
-                box.pack_forget()
-                button.configure(text=f"▸ {title}")
-            else:
-                box.pack(fill="x", after=button)
-                button.configure(text=f"▾ {title}")
-
-        button = self.press(parent, f"▸ {title}", toggle, style="Bg.Ghost.TButton", pady=(self.studio.px(8), 0))
-        return box
+        return reels_tiles.fold(parent, title)
 
     def draw_cut_extras(self, tab) -> None:
         box = self.fold(tab, "Acelerar ou congelar um pedaço")
@@ -242,12 +232,12 @@ class Extras:
         self.pair(box, ("Congelar aqui", "Descongelar"), (self.freeze, self.unfreeze), pady=(self.studio.px(4), 0))
         self.press(box, "Usar em todos os pedaços", self.speed_everywhere, pady=(self.studio.px(4), 0))
         self.draw_backwards_section(box)
-        self.hint(box, "Escolha o pedaço na barra (use Dividir aqui para separar). Vale no vídeo salvo.")
+        self.hint(box, "Escolha o pedaço na barra (use Dividir para separar). Vale no vídeo salvo.")
 
     def draw_sound_extras(self, tab) -> None:
         px = self.studio.px
         self.beats_on = tk.BooleanVar(master=tab, value=False)
-        mark = self.keep(ttk.Checkbutton(self.only_expert(tab), text="Marcar as batidas da música", variable=self.beats_on,
+        mark = self.keep(ttk.Checkbutton(tab, text="Marcar as batidas da música", variable=self.beats_on,
                                          command=self.find_beats, style="Bg.TCheckbutton"), pady=(px(6), 0))
         theme.tooltip(mark, "Riscos na barra onde a música bate. Clicando perto, o ponto gruda nele.")
         box = self.fold(tab, "Efeitos de som")
@@ -260,9 +250,9 @@ class Extras:
 
         self.draw_reader(tab)
 
-        box = self.fold(self.only_expert(tab), "Mudar a voz")
+        box = self.fold(tab, "Mudar a voz")
         self.voice_var = tk.StringVar(master=box, value="normal")
-        self.choices(box, self.voice_var, [(name, key) for key, name in fx.VOICES.items()], self.set_voice_effect, 2)
+        self.choices(box, self.voice_var, [(name if key != "normal" else "Normal ", key) for key, name in fx.VOICES.items()], self.set_voice_effect, 2)
         self.press(box, "Ouvir um trecho", self.sample_voice, pady=(px(4), 0))
         self.hint(box, "Muda o som do próprio vídeo, sem mudar a duração.")
 
@@ -278,13 +268,12 @@ class Extras:
     def draw_effects_tab(self, tab) -> None:
         px = self.studio.px
         self.draw_imagefx_section(tab)
-        self.draw_move_section(self.only_expert(tab))
+        self.draw_move_section(tab)
         self.heading(tab, "Dar zoom nas falas")
         self.zoom_var = tk.IntVar(master=tab, value=0)
         self.choices(tab, self.zoom_var, [(name, key) for key, name in fx.ZOOMS.items()], self.set_zoom, 2)
         self.hint(tab, "O zoom entra numa frase e sai na outra, centrado no rosto.")
 
-        tab = self.only_expert(tab)
         self.chroma_var = tk.BooleanVar(master=tab)
         self.check(tab, "Fundo verde: trocar o fundo", self.chroma_var, self.toggle_chroma)
         self.chroma_holder = self.keep(tk.Frame(tab, bg=theme.BG))
@@ -608,7 +597,7 @@ class Extras:
             said = [(a / rate, text) for a, _b, text in reels_cut.events_of(self.sources, self.kept(), self.look)
                     if any(letter.isalnum() for letter in text)]
             if not said:
-                self.status.set("Ainda não há legenda. Em Textos, clique em “Escrever o que eu falo”.")
+                self.status.set("Ainda não há legenda. Em Legendas, clique em “Escrever o que eu falo”.")
                 return
         else:
             text = self.reading_text.get("1.0", "end-1c").strip()
@@ -665,7 +654,7 @@ class Extras:
 
     # -- filtros -------------------------------------------------------------
     def fresh_filters(self) -> None:
-        self.filter_combo.configure(values=list(reels_photo_edit.FILTERS))
+        self.filter_list.fill(self.filter_names())
         if self.filter_var.get() not in reels_photo_edit.FILTERS:
             self.change()
 
@@ -723,7 +712,7 @@ class Extras:
                 raise reels_cut.CutError("Não consegui usar essa foto. Escolha outra.") from error
 
             def done():
-                self.filter_combo.configure(values=list(reels_photo_edit.FILTERS))
+                self.filter_list.fill(self.filter_names())
                 self.filter_var.set(name)
                 self.change()
                 self.status.set(f"Pronto: o filtro “{name}” imita a foto. Ele fica guardado na lista de filtros.")
@@ -739,7 +728,7 @@ class Extras:
             return
         if self.music is None:
             self.beats_on.set(False)
-            self.fail("Escolha uma música de fundo primeiro, aqui na aba Som.")
+            self.fail("Escolha uma música de fundo primeiro, aqui em Áudio.")
             return
         path, root = self.music.path, self.studio.root
         python = root / "Ferramentas" / "plugins" / "audio" / "Scripts" / "python.exe"

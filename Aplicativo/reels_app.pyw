@@ -2030,12 +2030,14 @@ class Studio:
     def show_page(self, key: str) -> None:
         was_cutting = bool(self.pages["cut"].winfo_manager())
         if key == "cut" and self.cutter is None:
-            from reels_cut_window import CutPage
-            self.cutter = CutPage(self, self.pages["cut"])
+            self.cutter = self.open_editor("cut")
+            if self.cutter is None:
+                return
         was_photo = bool(self.pages["photo"].winfo_manager())
         if key == "photo" and self.photo_page is None:
-            from reels_photo_window import PhotoPage
-            self.photo_page = PhotoPage(self, self.pages["photo"])
+            self.photo_page = self.open_editor("photo")
+            if self.photo_page is None:
+                return
         for name, page in self.pages.items():
             if name == key:
                 page.grid()
@@ -2053,6 +2055,24 @@ class Studio:
             self.cutter.shown() if key == "cut" else self.cutter.hidden()
         if self.photo_page is not None and was_photo != (key == "photo"):
             self.photo_page.shown() if key == "photo" else self.photo_page.hidden()
+
+    def open_editor(self, key: str):
+        """Monta o editor no primeiro uso. Se falhar (o programa foi trocado enquanto estava aberto), avisa e fica onde está."""
+        try:
+            if key == "cut":
+                from reels_cut_window import CutPage as Page
+            else:
+                from reels_photo_window import PhotoPage as Page
+            return Page(self, self.pages[key])
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            for child in self.pages[key].winfo_children():
+                child.destroy()
+            messagebox.showwarning("Reels Studio", "Não consegui abrir esta parte. O programa pode ter sido atualizado "
+                                   "enquanto estava aberto.\n\nFeche e abra o Reels Studio. A sua edição fica guardada.",
+                                   parent=self.window)
+            return None
 
     def draw_reference(self, page: tk.Frame) -> None:
         from reels_reference import bind_reference_paste

@@ -58,7 +58,7 @@ def layers(original: Image.Image, state, source: Image.Image, person, lit) -> tu
         cut = engine.render(lit(state.cut), state.edits, exact=True, person=person)
         cut = cut if cut.size == size else cut.resize(size, Image.Resampling.LANCZOS)
         found.append(Layer("Pessoa sem fundo", cut.convert("RGBA"), shown=False))
-    for number, item in enumerate(sorted(state.stickers, key=lambda item: item.kind != "esconder"), 1):  # como no desenho: primeiro esconde
+    for number, item in enumerate(sorted((item for item in state.stickers if item.shown), key=lambda item: item.kind != "esconder"), 1):  # como no desenho: primeiro esconde
         name = f"Figura {number}"
         if item.kind == "esconder":
             after = put(made, (item,))

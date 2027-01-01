@@ -16,6 +16,7 @@ import reels_cut_motion as motion
 import reels_cut_time as timing
 import reels_stickers as stickers
 import reels_theme as theme
+import reels_tiles
 
 VIDEOS = [("Vídeos", ("*.mp4", "*.mov", "*.mkv", "*.webm", "*.m4v", "*.avi")), ("Todos os arquivos", "*.*")]
 
@@ -200,9 +201,9 @@ class Overlays:
                 combo.selection_clear(), self.set_motion(kind, **{key: list(names)[combo.current()]})))
             self.controls.append(combo)
             made[key] = combo, names
-        button = self.studio.button(box, "Seguir o que está aqui", lambda: self.toggle_follow(kind), style="Bg.Ghost.TButton")
+        button = reels_tiles.Tool(box, "Seguir o que está aqui", lambda: self.toggle_follow(kind),
+                                  "Ponha em cima (ou ao lado) do rosto ou do ponto, pare onde começa e clique.")
         button.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(px(4), 0))
-        theme.tooltip(button, "Ponha em cima (ou ao lado) do rosto ou do ponto, pare onde começa e clique.")
         self.controls.append(button)
         made["follow"] = button
         setattr(self, f"motion_{kind}", made)
@@ -268,7 +269,7 @@ class Overlays:
         # Do ponto para trás também, até o começo dele: antes dali não pode ficar parado no lugar errado.
         early = max(source.offset, first - 120, timing.moment_of(segs, item.start, rate))
         if self.look.turns or self.look.flip:
-            self.fail("Para seguir, tire o Girar e o Espelhar (em Tamanho e cor), siga e depois ponha de volta.")
+            self.fail("Para seguir, tire o Girar e o Espelhar (em Formato), siga e depois ponha de volta.")
             return
         look = replace(self.look, zoom=0)
         spot = None

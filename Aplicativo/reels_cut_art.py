@@ -14,8 +14,9 @@ from PIL import Image
 import reels_cut_extra as extra
 import reels_cut_time as timing
 import reels_theme as theme
+import reels_tiles
 
-EFFECTS = {"granulado": "Granulado", "vhs": "Fita antiga (VHS)", "tremida": "Tremida", "sonho": "Brilho sonhador",
+EFFECTS = {"granulado": "Granulado", "vhs": "Fita antiga", "tremida": "Tremida", "sonho": "Brilho sonhador",
            "falha": "Falha digital"}
 WHOLE = 1e9
 BACKWARDS_MOST = 20.0  # segundos por pedaço ao contrário
@@ -195,10 +196,15 @@ class Art:
     def draw_imagefx_section(self, tab) -> None:
         self.heading(tab, "Efeitos de imagem")
         self.imagefx_where = tk.StringVar(master=tab, value="tudo")
-        self.choices(tab, self.imagefx_where, [("No vídeo todo", "tudo"), ("Só no pedaço", "pedaco")], self.draw_art, 2)
         self.imagefx_var = tk.StringVar(master=tab, value="")
-        self.choices(tab, self.imagefx_var, [("Nenhum", ""), *((name, key) for key, name in EFFECTS.items())], self.set_imagefx, 2)
-        self.hint(tab, "Parado, a prévia mostra o efeito. Tocando, ele aparece só no vídeo salvo.")
+        self.effect_list = self.keep(reels_tiles.Gallery(tab, [("Nenhum", ""), *((name, key) for key, name in EFFECTS.items())], self.imagefx_var,
+                                                         self.set_imagefx, self.small_effect))
+        self.heading(tab, "Onde aparece")
+        self.choices(tab, self.imagefx_where, [("No vídeo todo", "tudo"), ("Só no pedaço", "pedaco")], self.draw_art, 2)
+        self.hint(tab, "Com o vídeo tocando, o efeito só aparece no vídeo salvo.")
+
+    def small_effect(self, name, image):
+        return on_still(self.player.encoder, image, [name], image.size) if name else image
 
     def draw_backwards_section(self, box) -> None:
         self.pair(box, ("Ao contrário", "Do jeito normal"), (lambda: self.set_backwards(True), lambda: self.set_backwards(False)),
@@ -286,7 +292,7 @@ class Art:
         rest = tuple(item for item in self.backwards if item[1] <= a + .01 or item[0] >= b - .01)
         if on:
             if b - a > BACKWARDS_MOST + .05:
-                self.status.set("Ao contrário vale para até 20 segundos. Use Dividir aqui para separar um pedaço menor.")
+                self.status.set("Ao contrário vale para até 20 segundos. Use Dividir para separar um pedaço menor.")
                 return
             if any(a - .01 <= moment < b for moment, _ in self.holds):
                 self.status.set("Descongele o momento desse pedaço antes.")

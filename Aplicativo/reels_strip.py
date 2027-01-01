@@ -1,6 +1,8 @@
 """As miniaturas da barra do "Cortar vídeo": poucos quadros, bem pequenos, lidos uma vez em segundo plano."""
 from __future__ import annotations
 
+from bisect import bisect_left
+import io
 from queue import Empty, Queue
 import subprocess
 from threading import Event, Thread
@@ -50,7 +52,6 @@ class Strip:
                         process.kill()
                         continue
                 if data:
-                    import io
                     with Image.open(io.BytesIO(data)) as opened:
                         self.ready.put((moment, opened.convert("RGB")))
             except (OSError, ValueError):
@@ -90,3 +91,64 @@ class Strip:
     def close(self) -> None:
         self.gone.set()
         self.pictures.clear()
+
+
+class Flip:
+    """O vídeo inteiro em quadros pequenos (JPEG na memória): a imagem acompanha a linha enquanto a pessoa arrasta."""
+
+    def __init__(self, encoder, sources, medias, few: bool):
+        self.times: list[float] = []
+        self.frames: list[bytes] = []
+        self.gone, self.process = Event(), None
+        Thread(target=self._read, args=(encoder, list(sources), list(medias), few), daemon=True).start()
+
+    def _read(self, encoder, sources, medias, few) -> None:
+        whole = sources[-1].offset + sources[-1].seconds
+        rate = min(4.0 if few else 8.0, max(.5, 2400 / max(1.0, whole)))  # no máximo uns 2400 quadros, cerca de 30 MB
+        quick = ["-skip_frame", "nokey"] if whole > 900 else []
+        for source, media in zip(sources, medias):
+            scale = min(1.0, 400 / max(media.width, media.height))
+            wide, high = (max(2, round(side * scale / 2) * 2) for side in (media.width, media.height))
+            command = [encoder, "-v", "error", "-nostdin", "-threads", "1" if few else "2", *quick, "-i", source.path, "-map", "0:v:0", "-an", "-sn", "-vf",
+                       f"setpts=PTS-STARTPTS,fps={rate:.4f}:start_time=0,scale={wide}:{high}:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+                       f"pad={wide}:{high}:(ow-iw)/2:(oh-ih)/2,setsar=1,{media.color},format=yuvj420p",
+                       "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "-"]
+            try:
+                with extra.start(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+                    self.process, rest, number = process, b"", 0
+                    while not self.gone.is_set() and (data := process.stdout.read1(65536)):
+                        rest += data
+                        while (end := rest.find(b"\xff\xd9")) >= 0:
+                            at = source.offset + number / rate
+                            if at < source.offset + source.seconds:
+                                self.frames.append(rest[:end + 2])
+                                self.times.append(at)
+                            rest, number = rest[end + 2:], number + 1
+                    if self.gone.is_set():
+                        process.kill()
+                        return
+            except (OSError, ValueError):
+                continue
+
+    def at(self, moment: float) -> Image.Image | None:
+        """O quadro leve deste ponto, ou None se ele ainda não foi lido."""
+        total = len(self.times)
+        if not total or moment > self.times[total - 1] + .6:
+            return None
+        place = min(total - 1, bisect_left(self.times, moment, 0, total))
+        if place and moment - self.times[place - 1] < self.times[place] - moment:
+            place -= 1
+        try:
+            with Image.open(io.BytesIO(self.frames[place])) as opened:
+                return opened.convert("RGB")
+        except OSError:
+            return None
+
+    def close(self) -> None:
+        self.gone.set()
+        if self.process is not None:
+            try:
+                self.process.kill()
+            except OSError:
+                pass
+        self.times, self.frames = [], []

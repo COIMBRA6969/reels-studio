@@ -29,30 +29,41 @@ from reels_formats import POSTS, titles
 from reels_photos import PHOTO_SUFFIXES, read_photo
 from reels_stickers import EMOJIS, KINDS, MAX_STICKERS, Sticker, box_of, drawn, missing, picture_ok, touched
 import reels_keys
-from reels_modes import MENU, Modes
+from reels_modes import Modes
 import reels_places
 import reels_prefs
 import reels_sheet
 import reels_theme as theme
+import reels_tiles
+from reels_layers import Layers
 
 PHOTO_TYPES = [("Fotos", tuple(f"*{suffix}" for suffix in sorted({*PHOTO_SUFFIXES, ".psd"}))), ("Todos os arquivos", "*.*")]
 PREVIEW_EDGE = 1300
 UNDO_BYTES = 350_000_000  # fotos guardadas para o Desfazer
 CUTOUT_NEEDS = 2.2  # GB livres para a IA recortar sem travar o PC
-TABS = {"ia": "Melhorar", "ajustes": "Luz e cor", "fundo": "Fundo", "cortar": "Cortar/girar", "texto": "Escrever", "figuras": "Figurinhas",
-        "retocar": "Retoques", "moldura": "Borda"}
-TAB_TIPS = {"ia": "A IA melhora a foto, deixa mais nítida ou maior, e edita várias de uma vez.", "ajustes": "Clarear, escurecer, mudar as cores e criar filtros.",
-            "fundo": "Tirar, desfocar ou trocar o fundo.", "cortar": "Tamanho, corte, girar e endireitar.", "texto": "Escrever na foto.",
-            "figuras": "Figurinhas, logo e esconder rosto ou placa.", "retocar": "Apagar mancha e iluminar um lugar.",
-            "moldura": "Borda em volta e várias fotos numa só."}
+TABS = {"ia": ("magic", "Melhorar", "Melhorar a foto", "A IA arruma a foto sozinha."),
+        "cortar": ("crop", "Cortar", "Cortar e girar", "Onde vai postar, tamanho e girar."),
+        "ajustes": ("light", "Ajustes", "Luz e cor", "Clareie, escureça e mude as cores."),
+        "fundo": ("person", "Fundo", "Fundo", "Tire, desfoque ou troque o fundo."),
+        "texto": ("letters", "Texto", "Texto", "Escreva e arraste o texto em cima da foto."),
+        "figuras": ("sticker", "Figurinhas", "Figurinhas", "Emoji, seta, sua logo ou esconder um rosto."),
+        "retocar": ("eraser", "Retoque", "Retoque", "Apague mancha, espinha ou sujeira."),
+        "moldura": ("grid", "Molduras", "Molduras", "Borda em volta ou várias fotos juntas."),
+        "camadas": ("layers", "Camadas", "Camadas", "Tudo o que está em cima da foto, na ordem.")}
+ON_FIGURES = ("figuras", "camadas")  # abas em que a figura escolhida se mexe na foto
+# Os nomes e a ordem dos outros editores (Lightroom, CapCut); a frase aparece ao passar o mouse.
 SLIDERS = {
-    "Luz": (("exposure", "Luz forte (exposição)", -100), ("brightness", "Clarear ou escurecer", -100), ("contrast", "Contraste", -100),
-            ("highlights", "Partes claras", -100), ("shadows", "Partes escuras", -100)),
-    "Cor": (("saturation", "Força das cores", -100), ("warmth", "Frio ou quente", -100), ("tint", "Verde ou rosa", -100)),
-    "Detalhe": (("sharpness", "Nitidez", 0), ("clarity", "Clareza", 0), ("haze", "Tirar névoa", 0),
-                ("noise", "Tirar granulado", 0), ("skin", "Suavizar a pele", 0)),
-    "Efeito": (("vignette", "Escurecer os cantos", 0), ("fade", "Desbotar", 0), ("grain", "Granulado de filme", 0))}
-BASIC = ("brightness", "contrast", "saturation", "warmth", "sharpness")  # os que aparecem no modo Fácil
+    "Luz": (("brightness", "Brilho", -100, "Clareia ou escurece a foto."), ("contrast", "Contraste", -100, "Diferença entre o claro e o escuro."),
+            ("exposure", "Exposição", -100, "Mais ou menos luz na foto toda, como na câmera."),
+            ("highlights", "Realces", -100, "Só as partes claras, como o céu."), ("shadows", "Sombras", -100, "Só as partes escuras.")),
+    "Cor": (("saturation", "Saturação", -100, "Deixa as cores mais fortes ou mais fracas."),
+            ("warmth", "Temperatura", -100, "Para a esquerda, mais azul. Para a direita, mais amarelo."),
+            ("tint", "Matiz", -100, "Para a esquerda, mais verde. Para a direita, mais rosa.")),
+    "Efeitos": (("clarity", "Claridade", 0, "Destaca as formas e os detalhes."), ("haze", "Desembaçar", 0, "Tira a névoa da foto."),
+                ("vignette", "Vinheta", 0, "Escurece os cantos."), ("fade", "Desbotar", 0, "Cara de foto antiga."),
+                ("grain", "Granulado", 0, "Pontinhos de filme.")),
+    "Detalhe": (("sharpness", "Nitidez", 0, "Deixa a foto menos borrada."), ("noise", "Reduzir ruído", 0, "Tira os pontinhos de foto escura."),
+                ("skin", "Suavizar a pele", 0, "Deixa a pele mais lisa."))}
 PLACES = {"tudo": "Tudo", "pessoa": "Só pessoa", "fundo": "Só fundo"}
 CLOSEST = 8  # quantas vezes a vista aproxima
 PLAIN = dict(ratio="original", zoom=0, turns=0, flip=False, angle=0.0, lean=0, side=0)
@@ -143,12 +154,11 @@ def patch_cut(cut: Image.Image, base: Image.Image, where: Image.Image) -> Image.
     return made
 
 
-class PhotoPage(Modes):
+class PhotoPage(Layers, Modes):
     first_tab = "ia"
 
     def __init__(self, studio, page: tk.Frame):
         self.studio, self.window = studio, page
-        self.start_modes()
         self.source: Path | None = None
         self.back: int | None = None  # posição da foto na lista do Reel, quando veio de lá
         self.state: State | None = None
@@ -203,7 +213,6 @@ class PhotoPage(Modes):
         self.resume_button = studio.button(top, "Continuar…", self.resume_menu, style="Bg.Ghost.TButton")
         theme.tooltip(self.resume_button, "Volta a uma foto que você já estava editando.")
         studio.label(top, "Editar foto", size=16, bg=theme.BG, bold=True).pack(side="left")
-        self.draw_mode(top)
         self.name_text = tk.StringVar(master=window, value="A foto original nunca é alterada.")
         studio.flow(top, variable=self.name_text, bg=theme.BG).pack(side="left", fill="x", expand=True, padx=px(12))
 
@@ -231,11 +240,15 @@ class PhotoPage(Modes):
 
         body = tk.Frame(window, bg=theme.BG)
         body.pack(fill="both", expand=True, padx=px(16))
-        side = tk.Frame(body, bg=theme.BG, width=px(316))
+        side = tk.Frame(body, bg=theme.BG, width=px(376))
         side.pack(side="right", fill="y", padx=(px(12), 0))
         side.pack_propagate(False)
-        where = tk.Frame(side, bg=theme.BG)  # sempre à vista: a pessoa escolhe a rede enquanto edita
-        where.pack(fill="x", pady=(0, px(8)))
+        self.tab = tk.StringVar(master=window, value=self.first_tab)
+        self.scroll = theme.ScrollPage(side)
+        self.panels = self.draw_rail(side, self.scroll.inner, TABS)
+        self.scroll.pack(side="left", fill="both", expand=True)
+        where = tk.Frame(self.panels["cortar"], bg=theme.BG)
+        where.pack(fill="x", pady=(px(6), px(8)))
         studio.label(where, "Onde vai postar", bg=theme.BG, bold=True).pack(fill="x", pady=(0, px(4)))
         self.post = tk.StringVar(master=window, value=POST_HINT)
         self.post_box = ttk.Combobox(where, textvariable=self.post, values=(POST_FREE, *titles("f")), state="readonly", height=20,
@@ -244,31 +257,6 @@ class PhotoPage(Modes):
         self.post_box.bind("<<ComboboxSelected>>", self.pick_post)
         self.post_text = tk.StringVar(master=window)
         studio.flow(where, variable=self.post_text, bg=theme.BG).pack(fill="x", pady=(px(3), 0))
-        self.tab = tk.StringVar(master=window, value=MENU if self.easy else self.first_tab)
-        self.tab_row = tk.Frame(side, bg=theme.BG)
-        self.tab_row.pack(fill="x")
-        tabs = self.tab_grid = tk.Frame(self.tab_row, bg=theme.BG)
-        self.draw_back(self.tab_row)
-        for index, (key, name) in enumerate(TABS.items()):
-            tabs.grid_columnconfigure(index % 3, weight=1, uniform="abas")
-            made = ttk.Radiobutton(tabs, text=name, value=key, variable=self.tab, command=self.show_tab, style="Bg.Segment.TRadiobutton")
-            made.grid(row=index // 3, column=index % 3, sticky="ew", padx=1, pady=1)
-            theme.tooltip(made, TAB_TIPS[key])
-        self.scroll = theme.ScrollPage(side)
-        self.scroll.pack(fill="both", expand=True)
-        self.panels = {key: tk.Frame(self.scroll.inner, bg=theme.BG) for key in (MENU, *TABS)}
-        self.draw_menu(self.panels[MENU], "O que você quer fazer?", (
-            ("Melhorar sozinho", "A IA olha a foto e acerta luz, cor e fundo.", "ia", self.auto_edit),
-            ("Mudar a luz e as cores", "Clarear, escurecer e deixar as cores mais fortes.", "ajustes", None),
-            ("Tirar ou trocar o fundo", "Desfocar, pôr uma cor, outra foto ou deixar sem fundo.", "fundo", None),
-            ("Cortar ou girar", "Escolha o tamanho e o pedaço que aparece.", "cortar", None),
-            ("Escrever na foto", "Ponha um texto e arraste para o lugar.", "texto", None),
-            ("Pôr figurinha ou logo", "Setas, emojis ou uma imagem sua.", "figuras", None),
-            ("Esconder rosto ou placa", "Cobre com quadradinhos. Arraste para cima do que quer esconder.", "figuras", lambda: self.add_figure("esconder")),
-            ("Apagar uma mancha", "Clique em cima da mancha, espinha ou sujeirinha.", "retocar", lambda: (self.retouch.set("mancha"), self.switch_retouch())),
-            ("Deixar mais nítida", "Melhora uma foto borradinha.", "", lambda: self.enhance(1)),
-            ("Borda ou juntar fotos", "Borda em volta ou várias fotos numa só.", "moldura", None)),
-            "Os filtros prontos ficam embaixo da foto: é só clicar num deles.", lambda parent, text, action, style: self.button(parent, text, action, style=style))
         self.draw_ai(self.panels["ia"])
         self.draw_adjust(self.panels["ajustes"])
         self.draw_crop(self.panels["cortar"])
@@ -276,6 +264,7 @@ class PhotoPage(Modes):
         self.draw_background(self.panels["fundo"])
         self.draw_text(self.panels["texto"])
         self.draw_figures(self.panels["figuras"])
+        self.draw_layers(self.panels["camadas"])
         self.draw_border(self.panels["moldura"])
 
         editor = tk.Frame(body, bg=theme.BG)
@@ -316,36 +305,41 @@ class PhotoPage(Modes):
         self.view.bind("<Leave>", lambda _event: self.leave())
         self.keys = reels_keys.Keys(self.studio.window, self.studio.root, "foto", {
             "desfazer": self.undo, "refazer": self.redo, "salvar": self.save, "colar": self.paste}, self.shortcut)
-        self.apply_mode()
         self.show_tab()
 
     def heading(self, parent, text: str, first: bool = False) -> None:
         self.heading_last = self.studio.label(parent, text, bg=theme.BG, bold=True)
         self.heading_last.pack(fill="x", pady=(0 if first else self.studio.px(12), self.studio.px(4)))
 
-    def button(self, parent, text: str, action, *, style="Bg.TButton", tip: str | None = None):
+    def button(self, parent, text: str, action, *, style="Bg.TButton", tip: str = ""):
         made = self.studio.button(parent, text, action, style=style)
         self.controls.append(made)
         if tip:
             theme.tooltip(made, tip)
         return made
 
-    def segment(self, parent, options: dict, variable, action, columns: int) -> None:
+    def tools(self, parent, items, columns: int = 3, **pack) -> list:
+        """Ações com desenho, lado a lado: (texto, ação[, dica])."""
+        box = tk.Frame(parent, bg=theme.BG)
+        box.pack(fill="x", **pack)
+        made = reels_tiles.tools(box, items, columns)
+        self.controls.extend(made)
+        return made
+
+    def segment(self, parent, options: dict, variable, action, columns: int = 0) -> None:
         box = tk.Frame(parent, bg=theme.BG)
         box.pack(fill="x")
-        for index, (value, name) in enumerate(options.items()):
-            box.grid_columnconfigure(index % columns, weight=1, uniform="partes")
-            made = ttk.Radiobutton(box, text=name, value=value, variable=variable, command=action,
-                                   style="Bg.Segment.TRadiobutton")
-            made.grid(row=index // columns, column=index % columns, sticky="ew", padx=1, pady=1)
-            self.controls.append(made)
+        self.controls.extend(reels_tiles.choices(box, [(name, value) for value, name in options.items()], variable, action))
 
-    def slider(self, parent, name: str, low: int, high: int, action, *, unit: str = ""):
+    def slider(self, parent, name: str, low: int, high: int, action, *, unit: str = "", tip: str = ""):
         """Controle deslizante com o valor ao lado; duplo clique volta ao começo."""
         px = self.studio.px
         head = tk.Frame(parent, bg=theme.BG)
         head.pack(fill="x", pady=(px(6), 0))
-        self.studio.label(head, name, bg=theme.BG).pack(side="left")
+        called = self.studio.label(head, name, bg=theme.BG)
+        called.pack(side="left")
+        if tip:
+            theme.tooltip(called, tip)
         shown = tk.StringVar(master=self.window, value="0")
         self.studio.label(head, variable=shown, color=theme.MUTED, bg=theme.BG).pack(side="right")
 
@@ -388,44 +382,44 @@ class PhotoPage(Modes):
 
         row.bind("<Button-1>", click)
 
+    def group(self, parent, title: str, opened: bool = True) -> tk.Frame:
+        return reels_tiles.fold(parent, title, opened)
+
     def draw_adjust(self, panel) -> None:
         px = self.studio.px
+        self.tools(panel, [("Automático", self.auto_tone, "Acerta a luz e as cores sozinho, na hora."),
+                           ("Zerar ajustes", self.plain_tone, "Zera a luz e as cores.")], pady=(px(4), 0))
         self.strength = self.slider(panel, "Força do filtro", 0, 100,
                                     lambda value: self.set_edits("força", strength=value), unit="%")
-        whole, panel = panel, self.only_expert(panel)
+        whole = panel
         self.heading(panel, "Mudar as cores em")
         self.area = tk.StringVar(master=self.window, value="tudo")
         self.segment(panel, PLACES, self.area, self.place_area, 3)
         self.studio.flow(panel, "Mexa na pessoa, depois no fundo: cada um guarda os seus filtros e ajustes.", bg=theme.BG).pack(fill="x", pady=(px(4), 0))
-        self.heading(panel, "Seus filtros")
-        self.mine_buttons = [self.button(panel, title, command, style="Bg.TButton", tip=tip) for title, command, tip in (
+        self.sliders = {}
+        for title, items in SLIDERS.items():
+            box = self.group(whole, title, title in ("Luz", "Cor"))
+            for name, called, low, tip in items:
+                self.sliders[name] = self.slider(box, called, low, 100,
+                                                 lambda value, name=name: self.set_edits(name, **{name: value}), tip=tip)
+        panel = whole
+        box = self.group(panel, "Mudar uma cor só", False)
+        self.hue = tk.StringVar(master=self.window, value="Azul")
+        self.segment(box, {name: name for name in HUES}, self.hue, self.load_controls, 3)
+        self.mixers = [self.slider(box, title, -100, 100, lambda value, index=index: self.set_mix(index, value))
+                       for index, title in enumerate(("Matiz", "Saturação", "Luminosidade"))]
+        box = self.group(panel, "Meus filtros", False)
+        made = self.tools(box, (
             ("Copiar estilo de uma foto", self.pick_style, "Escolha uma foto bonita. As cores e a luz dela passam para a sua."),
             ("Repetir a última edição", self.repeat, "Põe nesta foto as mesmas cores e ajustes da última foto que você salvou."),
             ("Copiar estilo de um link", self.link_style, "Copie o link da foto de exemplo e clique aqui."),
             ("Salvar meus ajustes como filtro", self.save_look, "Guarda as cores que estão na tela para usar em outras fotos e vídeos."),
-            ("Trazer filtros do Lightroom", self.bring_filters, "Aceita XMP, LRTEMPLATE, DNG, CUBE ou um ZIP com vários."))]
-        for button in self.mine_buttons:
-            button.pack(fill="x", pady=(0, px(4)))
-        self.sliders = {}
-        for group, items in SLIDERS.items():
-            basic = any(name in BASIC for name, _title, _low in items)
-            self.heading(whole if basic else self.only_expert(whole), group)
-            for name, title, low in items:
-                self.sliders[name] = self.slider(whole if name in BASIC else self.only_expert(whole), title, low, 100,
-                                                 lambda value, name=name: self.set_edits(name, **{name: value}))
-        panel = self.only_expert(whole)
-        self.heading(panel, "Mudar uma cor só")
-        self.hue = tk.StringVar(master=self.window, value="Azul")
-        self.segment(panel, {name: name for name in HUES}, self.hue, self.load_controls, 3)
-        self.mixers = [self.slider(panel, title, -100, 100, lambda value, index=index: self.set_mix(index, value))
-                       for index, title in enumerate(("Mudar o tom", "Força", "Clarear ou escurecer"))]
-        self.studio.flow(panel, "Dois cliques num controle voltam ele ao zero.", bg=theme.BG).pack(fill="x", pady=(px(8), 0))
-        self.heading(panel, "Copiar um filtro")
-        self.studio.flow(panel, "Salve a mesma foto do Instagram sem filtro e com filtro. O app compara as duas e "
-                                "guarda a cor como filtro novo.", bg=theme.BG).pack(fill="x", pady=(0, px(6)))
-        self.teach_button = self.studio.button(panel, "Copiar filtro de duas fotos", self.teach, style="Bg.TButton")
-        self.teach_button.pack(fill="x")
-        self.forget_button = self.studio.button(panel, "Apagar este filtro", self.forget, style="Bg.Ghost.TButton")
+            ("Trazer filtros do Lightroom", self.bring_filters, "Aceita XMP, LRTEMPLATE, DNG, CUBE ou um ZIP com vários."),
+            ("Copiar filtro de duas fotos", self.teach, "Salve a mesma foto do Instagram sem filtro e com filtro. O app compara as duas e "
+                                                        "guarda a cor como filtro novo.")))
+        self.mine_buttons, self.teach_button = made[:-1], made[-1]
+        self.forget_button = reels_tiles.Tool(box, "Apagar este filtro", self.forget)
+        self.studio.flow(whole, "Dois cliques num controle voltam ele ao zero.", bg=theme.BG).pack(fill="x", pady=(px(8), 0))
 
     def draw_crop(self, panel) -> None:
         px = self.studio.px
@@ -433,28 +427,19 @@ class PhotoPage(Modes):
         self.ratio = tk.StringVar(master=self.window, value="original")
         self.segment(panel, RATIO_NAMES, self.ratio, self.pick_ratio, 3)
         self.zoom = self.slider(panel, "Tamanho da foto", -100, 100, lambda value: self.set_edits("zoom", zoom=value))
-        row = tk.Frame(panel, bg=theme.BG)
-        row.pack(fill="x", pady=(px(4), 0))
-        for column, (name, action, tip) in enumerate((("Preencher", lambda: self.fit_photo(False), "A foto cobre o formato todo; as pontas saem."),
-                                                      ("Caber inteira", lambda: self.fit_photo(True), "Aparece a foto toda, com fundo no que sobra."))):
-            row.grid_columnconfigure(column, weight=1, uniform="caber")
-            self.button(row, name, action, style="Bg.Niche.TButton", tip=tip).grid(row=0, column=column, sticky="ew", padx=1)
+        self.tools(panel, [("Preencher", lambda: self.fit_photo(False), "A foto cobre o formato todo; as pontas saem."),
+                           ("Caber inteira", lambda: self.fit_photo(True), "Aparece a foto toda, com fundo no que sobra.")], pady=(px(4), 0))
         self.heading(panel, "Fundo quando sobra espaço")
         self.fill = tk.StringVar(master=self.window, value="desfocado")
-        self.segment(panel, {"desfocado": "Desfocado", "#000000": "Preto", "#ffffff": "Branco"}, self.fill,
+        self.segment(panel, {"desfocado": "Borrado", "#000000": "Preto", "#ffffff": "Branco"}, self.fill,
                      lambda: self.set_edits("sobra", fill=self.fill.get()), 3)
         self.angle = self.slider(panel, "Endireitar", -45, 45, lambda value: self.set_edits("ângulo", angle=float(value)),
                                  unit="°")
-        tilted = self.only_expert(panel)
+        tilted = self.group(panel, "Foto torta", False)
         self.leans = {name: self.slider(tilted, title, -100, 100, lambda value, name=name: self.set_edits("inclinar", **{name: value}))
                       for name, title in (("lean", "Prédio torto (cima e baixo)"), ("side", "Foto tirada de lado"))}
         self.heading(panel, "Girar")
-        row = tk.Frame(panel, bg=theme.BG)
-        row.pack(fill="x")
-        for column, (name, action) in enumerate((("Esquerda", lambda: self.turn(-1)), ("Direita", lambda: self.turn(1)),
-                                                 ("Espelhar", self.mirror))):
-            row.grid_columnconfigure(column, weight=1, uniform="girar")
-            self.button(row, name, action, style="Bg.Niche.TButton").grid(row=0, column=column, sticky="ew", padx=1)
+        self.tools(panel, [("Esquerda", lambda: self.turn(-1)), ("Direita", lambda: self.turn(1)), ("Espelhar", self.mirror)])
         self.studio.flow(panel, "Na foto: arraste para mudar de lugar, puxe um canto para aumentar ou diminuir e use ↻ para girar.", bg=theme.BG).pack(fill="x", pady=(px(10), 0))
 
     def draw_ai(self, panel) -> None:
@@ -475,36 +460,28 @@ class PhotoPage(Modes):
         self.heading(panel, "Melhorar qualidade")
         self.way = tk.StringVar(master=self.window, value="ia")
         self.segment(panel, {"ia": "Com IA", "rapido": "Rápido, sem IA"}, self.way, lambda: None, 2)
-        tk.Frame(panel, height=px(4), bg=theme.BG).pack()
-        row = tk.Frame(panel, bg=theme.BG)
-        row.pack(fill="x")
-        for column, (name, times, tip) in enumerate((
-                ("Nitidez", 1, "Deixa mais nítida sem mudar o tamanho."),
-                ("2x maior", 2, "Dobra a resolução, com mais detalhe."),
-                ("4x maior", 4, "Para fotos pequenas. Vai até 4096 pixels."))):
-            row.grid_columnconfigure(column, weight=1, uniform="ia")
-            self.button(row, name, lambda times=times: self.enhance(times), style="Bg.Niche.TButton", tip=tip).grid(
-                row=0, column=column, sticky="ew", padx=1)
+        self.tools(panel, [("Nitidez", lambda: self.enhance(1), "Deixa mais nítida sem mudar o tamanho."),
+                           ("2x maior", lambda: self.enhance(2), "Dobra a resolução, com mais detalhe."),
+                           ("4x maior", lambda: self.enhance(4), "Para fotos pequenas. Vai até 4096 pixels.")], pady=(px(4), 0))
         self.size_text = tk.StringVar(master=self.window)
         self.studio.flow(panel, variable=self.size_text, bg=theme.BG).pack(fill="x", pady=(px(4), 0))
-        panel = self.only_expert(panel)
-        self.heading(panel, "Várias fotos de uma vez")
+        panel = self.group(panel, "Várias fotos de uma vez", False)
         self.many_way = tk.StringVar(master=self.window, value="ia")
         self.segment(panel, {"ia": "IA em cada uma", "igual": "Igual a esta"}, self.many_way, lambda: None, 2)
-        self.many_button = self.studio.button(panel, "Escolher as fotos", self.pick_many, style="Bg.TButton")
-        self.many_button.pack(fill="x", pady=(px(6), 0))
+        row = tk.Frame(panel, bg=theme.BG)
+        row.pack(fill="x", pady=(px(6), 0))
+        self.many_button = reels_tiles.tools(row, [("Escolher as fotos", self.pick_many)])[0]
         self.studio.flow(panel, "Salva todas prontas de uma vez. Igual a esta copia o filtro, os ajustes e o "
                                 "formato.", bg=theme.BG).pack(fill="x", pady=(px(4), 0))
 
     def draw_retouch(self, panel) -> None:
         px = self.studio.px
-        self.retouch = tk.StringVar(master=self.window, value="luz")
+        self.retouch = tk.StringVar(master=self.window, value="mancha")
         self.segment(panel, {"mancha": "Apagar mancha", "luz": "Iluminar um lugar"}, self.retouch, self.switch_retouch, 2)
         self.light_box, self.spot_box = tk.Frame(panel, bg=theme.BG), tk.Frame(panel, bg=theme.BG)
         self.studio.flow(self.light_box, "Clique na foto para pôr uma luz. Arraste para mudar de lugar.", bg=theme.BG).pack(
             fill="x", pady=(px(10), px(6)))
-        self.button(self.light_box, "Pôr luz com IA", self.auto_light, style="Bg.Outline.TButton",
-                    tip="A IA acha os rostos e a pessoa e ilumina no lugar certo.").pack(fill="x")
+        self.tools(self.light_box, [("Pôr luz com IA", self.auto_light, "A IA acha os rostos e a pessoa e ilumina no lugar certo.")])
         self.light_controls = tk.Frame(self.light_box, bg=theme.BG)
         self.heading(self.light_controls, "Luz escolhida")
         box = self.light_controls
@@ -514,7 +491,7 @@ class PhotoPage(Modes):
         self.heading(box, "Onde ela pega")
         self.light_place = tk.StringVar(master=self.window, value="tudo")
         self.segment(box, PLACES, self.light_place, self.place_light, 3)
-        self.button(box, "Tirar esta luz", self.drop_light, style="Bg.TButton").pack(fill="x", pady=(px(10), 0))
+        self.tools(box, [("Tirar esta luz", self.drop_light)], pady=(px(6), 0))
         self.studio.flow(self.spot_box, "Clique ou pinte em cima da mancha, espinha ou sujeirinha.", color=theme.TEXT,
                          bg=theme.BG).pack(fill="x", pady=(px(10), px(4)))
         self.spot_size = self.slider(self.spot_box, "Tamanho do pincel", 1, 20, lambda _value: None)
@@ -528,7 +505,8 @@ class PhotoPage(Modes):
         self.segment(panel, {"ia": "Com IA", "mao": "À mão"}, self.cut_way, self.sync_background, 2)
         self.cut_tip = tk.StringVar(master=self.window)
         self.studio.flow(panel, variable=self.cut_tip, bg=theme.BG).pack(fill="x", pady=(px(4), 0))
-        self.again_button = self.button(panel, "Recortar de novo", self.cut_again, style="Bg.Niche.TButton")
+        self.again_button = reels_tiles.Tool(panel, "Recortar de novo", self.cut_again)
+        self.controls.append(self.again_button)
         self.heading(panel, "Fundo")
         self.background_place = self.heading_last
         self.kind = tk.StringVar(master=self.window, value="")
@@ -539,8 +517,7 @@ class PhotoPage(Modes):
         self.blur = self.slider(self.blur_box, "Quanto desfocar", 5, 100,
                                 lambda value: self.set_background("desfoque", blur=value), unit="%")
         self.color_row(self.color_box, lambda color: self.set_background("cor", color=color))
-        self.button(self.picture_box, "Trocar a foto do fundo", self.choose_picture, style="Bg.Niche.TButton").pack(
-            fill="x", pady=(px(6), 0))
+        self.tools(self.picture_box, [("Trocar a foto do fundo", self.choose_picture)], pady=(px(6), 0))
         self.check_box = tk.Frame(self.background_extra, bg=theme.BG)
         self.heading(self.check_box, "Conferir o recorte")
         self.check_text = tk.StringVar(master=self.window)
@@ -610,20 +587,20 @@ class PhotoPage(Modes):
         self.figure_color = tk.Frame(self.figure_box, bg=theme.BG)
         self.color_row(self.figure_color, lambda color: self.set_figure("cor", color=color))
         self.figure_color.pack(fill="x", pady=(px(4), 0))
-        self.figure_drop = self.button(self.figure_box, "Tirar esta", self.drop_figure)
-        self.figure_drop.pack(fill="x", pady=(px(8), px(12)))
-        row = self.brand_row = tk.Frame(panel, bg=theme.BG)
-        row.pack(fill="x", pady=(0, px(6)))
-        self.button(row, "Minha marca", self.apply_brand, style="Bg.Outline.TButton",
-                    tip="Põe o seu logo e o seu @ no canto, com um clique.").pack(side="left", fill="x", expand=True)
-        self.button(row, "Mudar marca…", self.edit_brand, tip="Logo, cores, letra, @ e o canto onde fica.").pack(side="left", padx=(px(6), 0))
-        self.figure_logo = self.button(panel, "Sua imagem ou logo…", self.pick_logo,
-                    tip="Escolha uma imagem do computador. PNG sem fundo fica melhor.")
-        self.figure_logo.pack(fill="x")
-        self.button(panel, "Esconder rosto, placa ou nome", lambda: self.add_figure("esconder"),
-                    tip="Cobre com quadradinhos. Arraste para cima do que quer esconder.").pack(fill="x", pady=(px(6), px(10)))
-        self.button(panel, "Procurar figurinhas…", self.find_figure, tip="Quase 2 mil, com busca por nome.").pack(
-            fill="x", pady=(0, px(10)))
+        self.figure_drop = reels_tiles.Tool(self.figure_box, "Tirar esta", self.drop_figure)
+        self.controls.append(self.figure_drop)
+        self.figure_drop.pack(fill="x", pady=(px(4), px(8)))
+        self.brand_row = tk.Frame(panel, bg=theme.BG)
+        self.brand_row.pack(fill="x", pady=(px(4), px(10)))
+        made = reels_tiles.tools(self.brand_row, (
+            ("Sua imagem ou logo…", self.pick_logo, "Escolha uma imagem do computador. PNG sem fundo fica melhor."),
+            ("Esconder rosto, placa ou nome", lambda: self.add_figure("esconder"), "Cobre com quadradinhos. Arraste para cima do que quer esconder."),
+            ("Esconder rostos com IA", self.hide_faces, "A IA acha todos os rostos e cobre com quadradinhos."),
+            ("Procurar figurinhas…", self.find_figure, "Quase 2 mil, com busca por nome."),
+            ("Minha marca", self.apply_brand, "Põe o seu logo e o seu @ no canto, com um clique."),
+            ("Mudar marca…", self.edit_brand, "Logo, cores, letra, @ e o canto onde fica.")))
+        self.figure_logo = made[0]
+        self.controls.extend(made)
         self.figure_first = self.studio.flow(panel, "Clique numa figura para pôr na foto. Depois arraste para o lugar certo.",
                                              bg=theme.BG)
         self.figure_first.pack(fill="x", pady=(0, px(8)))
@@ -675,8 +652,8 @@ class PhotoPage(Modes):
         self.heading(panel, "Cor")
         self.color_row(panel, lambda color: self.set_border("cor", color=color))
         self.heading(panel, "Várias fotos numa só")
-        self.join_button = self.studio.button(panel, "Fazer montagem…", self.pick_join, style="Bg.TButton")
-        self.join_button.pack(fill="x")
+        self.join_button = reels_tiles.Tool(panel, "Fazer montagem…", self.pick_join)
+        self.join_button.pack(anchor="w")
         self.studio.flow(panel, "De 2 a 9 fotos. Você vê a montagem enquanto mexe e depois continua a edição aqui.",
                          bg=theme.BG).pack(fill="x", pady=(px(6), 0))
 
@@ -807,6 +784,34 @@ class PhotoPage(Modes):
         self.status.set("Arraste para cima do que quer esconder." if kind == "esconder" else "Arraste a figura para o lugar certo.")
         self.load_controls()
 
+    def hide_faces(self) -> None:
+        """A IA acha os rostos na foto já cortada e põe um "Esconder" em cima de cada um."""
+        if not self.ready():
+            return
+        state, helper = self.state, Helper(self.studio.root)
+        self.helper = helper
+        self.begin("faces", "Procurando os rostos…",
+                   lambda report, progress: helper.faces(engine.frame(state.base.convert("RGB"), state.edits).convert("RGB")))
+
+    def faces_found(self, faces) -> None:
+        stickers = self.state.stickers
+        wide, high = self.out_shape()
+        room = MAX_STICKERS - len(stickers)
+        made = tuple(Sticker("esconder", x, y, size=max(3, min(100, round(max(w * wide, h * high) * 1.25 / min(wide, high) * 100))))
+                     for x, y, w, h in faces[:max(0, room)])
+        if made:
+            self.figure = len(stickers)
+            self.change(replace(self.state, stickers=(*stickers, *made)), "esconder rostos")
+            self.last_change = ("", 0.0)
+            self.load_controls()
+        self.status.set("Não achei rosto nesta foto. Use Esconder e arraste para cima." if not faces else
+                        f"Cobri {len(made)} de {len(faces)} rostos. Confira se não faltou nenhum." if len(made) < len(faces) else
+                        "Rosto coberto. Confira antes de salvar." if len(made) == 1 else f"{len(made)} rostos cobertos. Confira se não faltou nenhum.")
+
+    def out_shape(self) -> tuple[int, int]:
+        size, edits = self.state.base.size, self.state.edits
+        return engine.crop_size(*(size[::-1] if edits.turns % 2 else size), edits)
+
     def set_figure(self, key: str, **values) -> None:
         stickers = list(self.state.stickers) if self.ready() else []
         if 0 <= self.figure < len(stickers):
@@ -814,7 +819,7 @@ class PhotoPage(Modes):
             self.change(replace(self.state, stickers=tuple(stickers)), f"figura {self.figure} {key}")
 
     def drop_figure(self) -> None:
-        if self.ready() and self.tab.get() == "figuras" and 0 <= self.figure < len(self.state.stickers):
+        if self.ready() and self.tab.get() in ON_FIGURES and 0 <= self.figure < len(self.state.stickers):
             stickers = list(self.state.stickers)
             del stickers[self.figure]
             self.figure = -1
@@ -1360,10 +1365,7 @@ class PhotoPage(Modes):
         """Um .psd daqui continua de onde a outra pessoa parou; o de outro programa abre como foto."""
         import reels_photo_send as sending
         if not sending.has_edit(path):
-            if self.easy:
-                self.begin("open", "Abrindo a foto…", lambda report, progress: (path, (sending.flat(path), None)))
-            else:
-                self.begin("layers", "Separando as partes…", lambda report, progress: (path, self.read_layers(path)))
+            self.begin("layers", "Separando as partes…", lambda report, progress: (path, self.read_layers(path)))
             return
 
         def work(report, progress):
@@ -1449,7 +1451,7 @@ class PhotoPage(Modes):
         self.near, self.aim, self.sharp = 1.0, (.5, .5), None
         self.state = State(photo, cut=cut, background=Background("transparente") if cut else Background())
         self.name_text.set(path.name if len(path.name) < 48 else path.name[:44] + "…")
-        self.status.set("Escolha um filtro embaixo da foto ou o que você quer fazer, ao lado.")
+        self.status.set("Escolha um filtro embaixo da foto ou uma ferramenta ao lado.")
         self.load_controls()
         self.request()
 
@@ -1561,7 +1563,7 @@ class PhotoPage(Modes):
         self.status_label.configure(fg=theme.TEXT)
         self.status.set(message)
         self.progress.configure(value=0)
-        if kind in ("enhance", "cut", "auto", "light", "many"):
+        if kind in ("enhance", "cut", "auto", "light", "many", "faces"):
             self.progress.pack(fill="x", pady=(self.studio.px(6), 0), before=self.actions)
         self.sync()
         events = self.events
@@ -1653,6 +1655,8 @@ class PhotoPage(Modes):
             self.last_change, self.picked = ("", 0.0), len(value.edits.lights) - 1
             self.load_controls()
             self.status.set("Editada. Clique em Antes e depois para comparar.")
+        elif job == "faces":
+            self.faces_found(value)
         elif job == "light":
             self.change(value, "luz ia")
             self.last_change, self.picked = ("", 0.0), len(value.edits.lights) - 1 if value.edits.lights else -1
@@ -1795,6 +1799,25 @@ class PhotoPage(Modes):
             return saved, wrong, len(paths)
 
         self.begin("many", "Editando as fotos…", work)
+
+    def plain_tone(self) -> None:
+        """Zera os controles de luz e cor, sem mexer no resto."""
+        if self.ready():
+            self.set_edits("zerar", **{name: 0 for items in SLIDERS.values() for name, *_rest in items})
+            self.last_change = ("", 0.0)
+            self.load_controls()
+
+    def auto_tone(self) -> None:
+        """O "Automático" dos ajustes: mede a foto e acerta os controles na hora, sem IA."""
+        if not self.ready():
+            return
+        state = self.state
+        plan = auto.read(state.base, state.cut.getchannel("A") if state.cut else None, [])
+        self.set_edits("automático", **{name: getattr(plan.edits, name) for items in SLIDERS.values() for name, *_rest in items if name in auto.NUMBERS})
+        self.last_change = ("", 0.0)
+        self.load_controls()
+        self.status.set("Luz e cores acertadas. Se quiser, mexa nos controles." if self.state.edits != state.edits else
+                        "A luz e as cores já estão boas.")
 
     def auto_light(self) -> None:
         if not self.ready():
@@ -2015,7 +2038,7 @@ class PhotoPage(Modes):
         (left, top, width, height), state, inside = self.shown_box, self.state, self.studio.px(12)
         if self.tab.get() == "cortar":
             *corners, middle = [(left + x * width, top + y * height) for x, y in engine.photo_box(state.edits, *state.base.size)]
-        elif self.tab.get() == "figuras" and 0 <= self.figure < len(state.stickers):
+        elif self.tab.get() in ON_FIGURES and 0 <= self.figure < len(state.stickers):
             box = box_of(state.stickers[self.figure], (width, height))
             a, b, c, d = left + box[0] - 3, top + box[1] - 3, left + box[2] + 3, top + box[3] + 3
             corners, middle = [(a, b), (c, b), (c, d), (a, d)], ((a + c) / 2, (b + d) / 2)
@@ -2064,7 +2087,7 @@ class PhotoPage(Modes):
     def pull(self, event) -> None:
         """Puxar um canto ou a alça de girar."""
         start, middle, state, what = self.drag
-        figure = self.tab.get() == "figuras"
+        figure = self.tab.get() in ON_FIGURES
         if what == "canto":
             times = math.dist((event.x, event.y), middle) / max(8.0, math.dist(start, middle))
             if figure:
@@ -2116,7 +2139,7 @@ class PhotoPage(Modes):
                 return
             self.stroke = {"points": [(x, y)], "back": self.tool.get() == "devolver"}
             self.paint_stroke()
-        elif tab == "figuras":
+        elif tab in ON_FIGURES:
             _left, _top, width, height = self.shown_box
             found = touched(self.state.stickers, (x * width, y * height), (width, height))
             self.figure = -1 if found is None else found
@@ -2279,7 +2302,7 @@ class PhotoPage(Modes):
 
     def wheel(self, event) -> str:
         over = -1
-        if self.ready() and self.tab.get() == "figuras":
+        if self.ready() and self.tab.get() in ON_FIGURES:
             found = touched(self.state.stickers, tuple(a * b for a, b in zip(self.spot(event), self.shown_box[2:])), self.shown_box[2:])
             over = -1 if found is None else found
         if self.ready() and self.tab.get() == "cortar" and not event.state & 4:
@@ -2455,7 +2478,7 @@ class PhotoPage(Modes):
         view.create_image(left + seen[0], top + seen[1], anchor="nw", image=self.shown_photo, tags="foto")
         if self.tab.get() == "retocar" and self.retouch.get() == "luz" and not self.comparing:
             self.draw_lights()
-        if self.tab.get() == "figuras" and not self.comparing and 0 <= self.figure < len(state.stickers):
+        if self.tab.get() in ON_FIGURES and not self.comparing and 0 <= self.figure < len(state.stickers):
             box = box_of(state.stickers[self.figure], size)
             view.create_rectangle(left + box[0] - 3, top + box[1] - 3, left + box[2] + 3, top + box[3] + 3, outline="white",
                                   dash=(4, 4), tags="marca")
@@ -2648,19 +2671,15 @@ class PhotoPage(Modes):
 
     # -- botões e abas --------------------------------------------------------------------------
     def show_tab(self) -> None:
-        self.show_tabs(self.tab_grid, fill="x", pady=(0, self.studio.px(8)))
-        for key, panel in self.panels.items():
-            if key == self.tab.get():
-                panel.pack(fill="both", expand=True, padx=(0, self.studio.px(6)))
-            else:
-                panel.pack_forget()
+        self.show_row(self.panels, self.scroll)
+        self.show_layers()
         self.view.delete("marca", "pincel")
-        self.scroll.canvas.yview_moveto(0)
         self.request()
 
     def sync(self) -> None:
         """Atualiza botões e grupos; sem nada novo para mostrar, não custa nada."""
         state = self.state
+        self.show_layers()
         look = (self.job, self.last_edits is None, self.helper is not None, self.saved, self.back, bool(self.past), bool(self.future),
                 state and (state.edits.filter, state.background.kind, state.cut is None, id(state.doubts), state.base.size,
                           state.plan, state.style, len(state.edits.lights), len(state.stickers)), self.retouch.get(), self.picked, self.figure)

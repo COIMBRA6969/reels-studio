@@ -34,10 +34,11 @@ class Sticker:
     content: str = ""  # o emoji, ou o caminho da imagem
     start: float = 0.0
     end: float = 5.0
+    shown: bool = True  # o olho da lista de camadas
 
 
 def visible(sticker: Sticker, moment: float | None) -> bool:
-    return moment is None or sticker.start <= moment < sticker.end
+    return sticker.shown and (moment is None or sticker.start <= moment < sticker.end)
 
 
 def picture_ok(path) -> bool:

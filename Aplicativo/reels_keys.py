@@ -38,7 +38,7 @@ NONE = "Nenhuma"
 TABLE = {
     "corte": {"tocar": ("Tocar ou pausar", "Espaço", ()), "volta": ("Voltar um quadro", "Esquerda", ()),
               "avanca": ("Avançar um quadro", "Direita", ()), "volta1": ("Voltar 1 segundo", "Shift+Esquerda", ()),
-              "avanca1": ("Avançar 1 segundo", "Shift+Direita", ()), "dividir": ("Dividir aqui", "S", ("Ctrl+B",)),
+              "avanca1": ("Avançar 1 segundo", "Shift+Direita", ()), "dividir": ("Dividir aqui", "S", ("B", "Ctrl+B")),
               "tirar": ("Tirar o pedaço ou trazer de volta", "Delete", ()), "antes": ("Tirar o que está antes da agulha", "Q", ()),
               "depois": ("Tirar o que está depois da agulha", "W", ()), "desfazer": ("Desfazer", "Ctrl+Z", ()),
               "refazer": ("Refazer", "Ctrl+Y", ("Ctrl+Shift+Z",))},

@@ -51,6 +51,7 @@ def pack_look(look: reels_cut.Look) -> dict:
                                                    "fade", "clean", "join_fit", "transition", "zoom", "steady", "censor_sound", "censor_mask",
                                                    "voice_effect", "size")}
     data["pan"], data["area"] = list(look.pan), list(look.area)
+    data["tone"] = [list(item) for item in look.tone]
     for name in ("heard", "speeds", "holds", "zoom_points", "zoom_centers"):
         data[name] = [list(item) if isinstance(item, tuple) else item for item in getattr(look, name)]
     data["insets"] = [asdict(item) for item in look.insets]
@@ -92,6 +93,7 @@ def unpack(data: dict) -> dict:
     result["censor"] = tuple(tuple(item) for item in data.get("censor", []))
     result["zoom_points"] = tuple(data.get("zoom_points", []))
     result["area"] = tuple(data.get("area", ()))
+    result["tone"] = tuple((name, int(value)) for name, value in data.get("tone", []))
     result["pan"] = tuple(data.get("pan", (0.5, 0.5)))
     result["chroma"] = fx.Chroma(**data["chroma"]) if data.get("chroma") else None
     result["effects"] = tuple(extra.Effect(**dict(item, path=Path(item["path"]))) for item in data.get("effects", []))

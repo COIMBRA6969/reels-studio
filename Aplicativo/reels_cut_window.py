@@ -38,7 +38,7 @@ from reels_cut_overlay import Overlays
 from reels_cut_studio import Extras
 from reels_cut_tools import NO_POST, Tools
 from reels_photo_send import SendError
-from reels_strip import HIGH, Strip
+from reels_strip import Flip, HIGH, Strip
 import reels_formats
 import reels_keys
 import reels_photo_edit
@@ -283,13 +283,11 @@ def preview_image(image: Image.Image, look: reels_cut.Look, bounds: tuple[int, i
     """O quadro da prévia como vai sair no vídeo: giro, espelho, formato e filtro."""
     if reels_cut.framed(look):
         image = framed_image(image, look, bounds, *real)
-        if look.filter != "Original":
-            image = image.filter(reels_photo_edit._table(look.filter, 100, 0, 0, 0, 0, 0, 0, 0))
+        image = reels_cut.tinted(image, look)
         return image
     if base is not None:
         image = fitted(image, look, bounds, base)
-        if look.filter != "Original":
-            image = image.filter(reels_photo_edit._table(look.filter, 100, 0, 0, 0, 0, 0, 0, 0))
+        image = reels_cut.tinted(image, look)
         return image
     if look.turns or look.flip:
         image = reels_photo_edit.turned(image, reels_photo_edit.Edits(turns=look.turns, flip=look.flip))
@@ -311,8 +309,7 @@ def preview_image(image: Image.Image, look: reels_cut.Look, bounds: tuple[int, i
             wide, tall = reels_cut.crop_box(width, height, reels_photo_edit.ratio_of(look.ratio))
         left, top = (width - wide) / 2, (height - tall) / 2
         image = image.resize(size, Image.Resampling.BILINEAR, box=(left, top, left + wide, top + tall))
-    if look.filter != "Original":  # sem a vinheta, igual ao vídeo salvo
-        image = image.filter(reels_photo_edit._table(look.filter, 100, 0, 0, 0, 0, 0, 0, 0))
+    image = reels_cut.tinted(image, look)  # sem a vinheta, igual ao vídeo salvo
     return image
 
 
@@ -532,7 +529,7 @@ class Player(reels_preview._Preview):
         comparing = owner.comparing and not owner.picking
         plain = near == 1 and not comparing and (owner.picking or base is None and not (
             look.area or words or pasted or spoken or effects or owner.insets or look.moves or look.imagefx or look.turns or look.flip or look.ratio != "original"
-            or look.filter != "Original"))
+            or reels_cut.colored(look)))
         if not plain and owner.picking:  # escolhendo a cor: o quadro original, só mais perto
             image = Image.frombuffer("RGB", size, data, "raw", "RGB", 0, 1)
         elif not plain:
@@ -542,7 +539,7 @@ class Player(reels_preview._Preview):
                 before = image
                 if (look.area or look.ratio != "original") and owner.sources:
                     before = picture_only(before, owner.sources[self.current if self.clips and not owner.talk else 0].size)
-                before = preview_image(before, replace(look, filter="Original"), self.bounds, base, real)
+                before = preview_image(before, replace(look, filter="Original", tone=()), self.bounds, base, real)
             if effects:
                 image = owner.with_effects(image)
             if (look.area or look.ratio != "original") and owner.sources:
@@ -606,6 +603,29 @@ class Player(reels_preview._Preview):
             self.window.after_cancel(self.tick_after)
             self.tick_after = self.window.after(150, self._tick)
 
+    sliding = False
+
+    def slide(self, position: float) -> None:
+        """A linha está sendo arrastada: mostra na hora o quadro leve deste ponto; o nítido vem ao soltar."""
+        if self.media is None or self.closed.is_set():
+            return
+        if not self.sliding:
+            self._pause()
+            self.sliding = True
+            if self.stream is not None:
+                self.stream.stop()
+        self._switch(position)
+        self.position = position
+        self._update_slider()
+        found = self.owner.flip.at(position) if self.owner.flip is not None else None
+        if found is not None:
+            self._show(found.resize((self.media.width, self.media.height), Image.Resampling.BILINEAR).tobytes())
+        elif self.have_frame or self.stream is None or self.stream.ended or time.monotonic() - self.slid > 1.5:
+            self.slid = time.monotonic()  # sem o quadro leve ainda: lê o de verdade, um por vez
+            self._seek(position)
+
+    slid = 0.0
+
     def seek(self, position: float) -> None:
         self._seek(position, resume=self.playing or self.pending_play)
 
@@ -654,9 +674,9 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
     def __init__(self, studio, page: tk.Frame):
         self.studio = studio
         px = studio.px
-        self.start_modes()
         self.area, self.area_before, self.area_start, self.choosing_area = (), (), None, False  # só um canto do vídeo
         self.strip: Strip | None = None
+        self.flip = None  # os quadros leves de arrastar a linha
         self.view_from, self.view_span = 0.0, 0.0  # pedaço da barra que aparece; 0 = o vídeo inteiro
         self.player: Player | None = None
         self.source: Path | None = None
@@ -689,7 +709,6 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         self.open_button.pack(side="right")
         self.draw_clips_button(top)
         studio.label(top, "Cortar vídeo", size=16, bg=theme.BG, bold=True).pack(side="left")
-        self.draw_mode(top)
         self.name_text = tk.StringVar(master=window, value="O vídeo original nunca é alterado.")
         studio.flow(top, variable=self.name_text, bg=theme.BG).pack(side="left", fill="x", expand=True,
                                                                     padx=(px(12), px(12)))
@@ -717,7 +736,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
 
         body = tk.Frame(window, bg=theme.BG)
         body.pack(fill="both", expand=True, padx=px(16))
-        side = tk.Frame(body, bg=theme.BG, width=px(316))  # a mesma largura do "Editar foto"
+        side = tk.Frame(body, bg=theme.BG, width=px(376))  # a mesma largura do "Editar foto"
         side.pack(side="right", fill="y", padx=(px(12), 0))
         side.pack_propagate(False)
         # A coluna mostra as gravações; com um vídeo aberto, mostra os ajustes dele.
@@ -742,27 +761,30 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
             frame = tk.Frame(editor, bg=theme.BG)
             return frame
 
-        edits_two, edits_one, timeline_row, controls = row(), row(), row(), row()
-        edits_two.pack(side="bottom", fill="x", pady=(px(4), 0))
-        edits_one.pack(side="bottom", fill="x", pady=(px(6), 0))
+        timeline_row, edits, controls = row(), row(), row()
         timeline_row.pack(side="bottom", fill="x", pady=(px(6), 0))
+        edits.pack(side="bottom", fill="x", pady=(px(6), 0))
         controls.pack(side="bottom", fill="x", pady=(px(8), 0))
 
         self.tools: list = []
 
-        def button(parent, text, action, column, *, style="Bg.TButton"):
-            made = studio.button(parent, text, action, style=style)
-            made.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else px(6), 0))
-            parent.grid_columnconfigure(column, weight=1, uniform=str(parent))
+        def button(text, action, column, picture, tip):
+            """Desenho em cima e uma palavra embaixo, como nos outros editores."""
+            made = studio.button(edits, text, action, style="Bg.Tool.TButton")
+            made.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else px(4), 0))
+            edits.grid_columnconfigure(column, weight=1, uniform="cortes")
+            theme.iconed(made, picture, size=17)
+            made.configure(compound="top")
+            theme.tooltip(made, tip)
             self.tools.append(made)
             return made
 
-        self.split_button = button(edits_one, "Dividir aqui", self.split, 0)
-        self.remove_button = button(edits_one, "Remover pedaço", self.toggle_piece, 1)
-        self.speed_button = button(edits_one, "Velocidade ▾", self.speed_menu, 2)
-        self.undo_button = button(edits_one, "Desfazer", self.undo, 3)
-        self.head_button = button(edits_two, "Tirar o começo até aqui", self.drop_start, 0)
-        self.tail_button = button(edits_two, "Tirar daqui até o fim", self.drop_end, 1)
+        self.split_button = button("Dividir", self.split, 0, "cut", "Corta o vídeo em dois no ponto da linha branca.")
+        self.remove_button = button("Apagar", self.toggle_piece, 1, "delete", "Tira o pedaço marcado de vermelho. Dá para trazer de volta.")
+        self.speed_button = button("Velocidade", self.speed_menu, 2, "speed", "Deixa o pedaço marcado mais rápido ou mais lento.")
+        self.undo_button = button("Desfazer", self.undo, 5, "undo", "Volta o último passo.")
+        self.head_button = button("Tirar antes", self.drop_start, 3, "before", "Tira tudo o que vem antes da linha branca.")
+        self.tail_button = button("Tirar depois", self.drop_end, 4, "after", "Tira tudo o que vem depois da linha branca.")
 
         self.back_button = studio.button(controls, "‹ 1 quadro", lambda: self.step(-STEP), style="Bg.Ghost.TButton")
         self.back_button.pack(side="left")
@@ -778,6 +800,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         self.time_text = tk.StringVar(master=window)
         studio.label(controls, variable=self.time_text, bg=theme.BG).pack(side="right")
         self.keys_button = studio.button(controls, "Atalhos", self.show_shortcuts, style="Bg.Ghost.TButton")
+        self.keys_button.pack(side="right", padx=(0, px(8)))
 
         self.timeline = tk.Canvas(timeline_row, height=px(HIGH + 16), bg=theme.BG, highlightthickness=0, cursor="hand2")
         self.timeline.pack(fill="x")
@@ -791,6 +814,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         self.timeline.bind("<ButtonRelease-3>", self.show_piece_menu)
         self.timeline.bind("<Button-1>", lambda event: self.click(event.x, select=True))
         self.timeline.bind("<B1-Motion>", lambda event: self.click(event.x, select=False))
+        self.timeline.bind("<ButtonRelease-1>", lambda _event: self.end_slide())
         self.timeline.bind("<Configure>", lambda _event: self.draw())
         self.timeline.bind("<<ReelsTheme>>", lambda _event: (self.timeline.configure(bg=theme.BG), self.draw()))
 
@@ -822,22 +846,9 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
             "avanca1": lambda: self.step(1), "dividir": self.split, "tirar": self.toggle_piece, "antes": lambda: self.trim_piece(True),
             "depois": lambda: self.trim_piece(False), "desfazer": self.undo, "refazer": self.redo}, self.shortcut)
 
-        self.apply_mode()
         self.sync()
         self.refresh_drafts()
         self.poll()
-
-    def apply_mode(self) -> None:
-        super().apply_mode()
-        if not hasattr(self, "keys_button"):  # a tela ainda está sendo montada
-            return
-        for button in (self.back_button, self.next_button, self.keys_button):
-            button.pack_forget()
-        if not self.easy:
-            px = self.studio.px
-            self.back_button.pack(side="left", before=self.play_button)
-            self.next_button.pack(side="left", after=self.play_button)
-            self.keys_button.pack(side="right", padx=(0, px(8)))
 
     def leave(self) -> None:
         if self.job is None and not self.keep_changes():
@@ -853,8 +864,9 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         widget = event.widget
         if not self.window.winfo_ismapped() or not isinstance(widget, tk.Misc):
             return None
-        if widget.winfo_class() in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TButton", "TCheckbutton", "TRadiobutton",
-                                     "TScale", "TCombobox"}:
+        kind = widget.winfo_class()
+        if kind in {"Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox"} or kind in {"TButton", "TCheckbutton", "TRadiobutton", "TScale"} \
+                and event.keysym in {"space", "Return", "Left", "Right", "Up", "Down"}:  # estas teclas são do próprio botão
             return None
         action()
         return "break"
@@ -924,6 +936,9 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         if self.strip is not None:
             self.strip.close()
             self.strip = None
+        if self.flip is not None:
+            self.flip.close()
+            self.flip = None
         self.view_from, self.view_span = 0.0, 0.0
         self.source = self.saved = None
         self.originals, self.paths, self.sources, self.restore = [], [], [], None
@@ -963,7 +978,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         if self.wanted_post:
             self.window.after_idle(lambda: self.wanted_post and self.pick_post(self.wanted_post))
         self.status.set(self.resume_warning or
-                        "Pare no ponto certo e clique em Dividir aqui. Depois remova o pedaço que não quer.")
+                        "Pare no ponto certo e clique em Dividir. Depois apague o pedaço que não quer.")
         self.resume_warning = ""
         self.sync()
 
@@ -1035,6 +1050,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
             pass
         if self.strip is not None and self.strip.fresh():
             self.draw()
+        self.fresh_pictures()
         self.window.after(80 if self.job else 250, self.poll)
 
     def finished(self, kind: str, value, problems=None) -> None:
@@ -1281,7 +1297,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
             return
         self.stop_sound()
         if all(piece[2] for piece in self.pieces) and self.look == reels_cut.Look():
-            self.status.set("Remova algum pedaço ou mude algum ajuste antes de salvar.")
+            self.status.set("Apague algum pedaço ou mude algum ajuste antes de salvar.")
             return
         self.player._pause()
         self.fresh_filters()
@@ -1422,9 +1438,19 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         if select:
             self.chosen = next((index for index, (start, end, _) in enumerate(self.pieces) if start <= position <= end),
                                self.chosen)
+        if not select:
+            self.player.slide(position)
+            return
         self.player._pause()
         self.player._seek(position)
         self.sync()
+
+    def end_slide(self) -> None:
+        """Soltou a linha: mostra o quadro exato, nítido."""
+        if self.ready() and self.player.sliding:
+            self.player.sliding = False
+            self.player._seek(self.player.position)
+            self.sync()
 
     def sync(self) -> None:
         ready = self.ready()
@@ -1434,7 +1460,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         enabled(self.undo_button, ready and bool(self.history))
         enabled(self.open_button, self.job is None)
         removed = ready and not self.pieces[self.chosen][2]
-        self.remove_button.configure(text="Trazer de volta" if removed else "Remover pedaço")
+        self.remove_button.configure(text="Trazer de volta" if removed else "Apagar")
         self.sync_tools(ready)
         self.schedule_draft()
         cuts = any(not piece[2] for piece in self.pieces)
@@ -1473,6 +1499,10 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         root = self.studio.root
         self.strip = Strip(Path(root) / "Ferramentas" / "ffmpeg" / "ffmpeg.exe" if self.studio.tools is None else Path(self.studio.tools) / "ffmpeg.exe",
                            self.sources, self.duration, self.studio.px(HIGH), reels_prefs.light(root))
+        if self.flip is not None:
+            self.flip.close()
+        medias = [media for _source, media in self.player.clips] or [self.player.media]
+        self.flip = Flip(self.player.encoder, self.sources, medias, reels_prefs.light(root))
 
     def view(self) -> tuple[float, float]:
         """(começo, tamanho) em segundos do que a barra mostra."""
@@ -1524,7 +1554,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         self.click(event.x, select=True)
         menu = self.context = tk.Menu(self.window, tearoff=False, font=theme.BODY, bg=theme.INPUT, fg=theme.TEXT,
                                       activebackground=theme.ACCENT_MARK, activeforeground="white")
-        for name, action in (("Dividir aqui", self.split), ("Remover este pedaço" if self.pieces[self.chosen][2] else "Trazer de volta", self.toggle_piece),
+        for name, action in (("Dividir aqui", self.split), ("Apagar este pedaço" if self.pieces[self.chosen][2] else "Trazer de volta", self.toggle_piece),
                              ("Tirar o começo até aqui", self.drop_start), ("Tirar daqui até o fim", self.drop_end),
                              ("Salvar foto deste momento", self.save_photo)):
             menu.add_command(label=name, command=action)
