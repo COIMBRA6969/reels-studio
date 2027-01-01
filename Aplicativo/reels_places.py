@@ -95,6 +95,24 @@ def said(root, path) -> str:
         return str(parent)
 
 
+def spread(folders) -> list[Path]:
+    """As pastas e, dentro delas, as que o Foco fez para cada jogo."""
+    found = []
+    for folder in dict.fromkeys(Path(folder) for folder in folders):
+        found.append(folder)
+        try:
+            inside = [Path(entry.path) for entry in os.scandir(folder) if entry.is_dir()][:300]
+        except OSError:
+            continue
+        for child in inside:
+            try:
+                if child not in found and any(entry.name.startswith("Foco-") for entry in os.scandir(child)):
+                    found.append(child)
+            except OSError:
+                continue
+    return found
+
+
 def recorded(root) -> list[Path]:
     """Pastas que a pessoa escolheu no Foco para as gravações."""
     try:

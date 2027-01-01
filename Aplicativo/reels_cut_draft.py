@@ -159,6 +159,16 @@ def load(target: Path) -> dict | None:
         return None
 
 
+def same_video(target: Path, video: Path) -> None:
+    """O app mudou só o som deste vídeo: os cortes guardados continuam valendo."""
+    data = load(target)
+    if data is not None:
+        data["videos"] = [stamp(video)]
+        partial = Path(target).with_suffix(".tmp")
+        partial.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(partial, target)
+
+
 def voice_of(target: Path) -> Path:
     return Path(target).with_suffix(".voz.wav")
 

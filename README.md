@@ -17,7 +17,8 @@ O **Foco** é instalado junto e abre como um programa separado.
 - Grava o som do computador, o microfone e a câmera, se você quiser.
 - Salva os últimos minutos: deixe ligado, aperte a tecla e recupere o que acabou de passar, de 15 segundos a 1 hora.
 - Grava direto na placa de vídeo (NVIDIA, AMD ou Intel), quase sem pesar no processador.
-- Pode ficar só perto do relógio, guardando os últimos minutos.
+- Pode ficar só perto do relógio, guardando os últimos minutos, e abrir junto com o Windows.
+- Pode separar o som do jogo da sua voz, guardar cada jogo na sua pasta e avisar quando os vídeos ocuparem muito espaço.
 - As teclas, a cor do clique, o zoom e as pastas podem ser trocados.
 - A gravação pode ir direto para o Reels Studio, para cortar e pôr legenda.
 

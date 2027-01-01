@@ -17,6 +17,7 @@ import wave
 from tkinter import colorchooser, filedialog, ttk
 
 import reels_cut
+import reels_cut_draft as draft
 import reels_cut_extra as extra
 import reels_cut_join as join
 import reels_cut_layers as layers
@@ -175,6 +176,18 @@ class Tools:
         px = self.studio.px
         self.heading(tab, variable=self.volume_text)
         self.scale(tab, self.volume_var, 0, 200, self.change)
+        # Só aparece em gravações do Foco que guardaram o jogo e a voz separados.
+        self.pair_spot = tk.Frame(tab, bg=theme.BG, height=1)
+        self.pair_spot.pack(fill="x")
+        self.pair_box = tk.Frame(self.pair_spot, bg=theme.BG)
+        self.pair_levels = {}
+        for key, name in (("jogo", "Som do jogo"), ("voz", "Minha voz na gravação")):
+            level, text = tk.DoubleVar(master=tab, value=100), tk.StringVar(master=tab, value=f"{name}: 100%")
+            self.studio.label(self.pair_box, variable=text, color=theme.MUTED, bg=theme.BG).pack(anchor="w", pady=(px(10), px(3)))
+            ttk.Scale(self.pair_box, from_=0, to=300, variable=level, style="Horizontal.TScale", command=lambda _value, level=level,
+                      text=text, name=name: text.set(f"{name}: {round(level.get() / 5) * 5}%")).pack(fill="x")
+            self.pair_levels[key] = (level, text, name)
+        self.studio.button(self.pair_box, "Mudar o som", self.change_pair, style="Bg.TButton").pack(anchor="w", pady=(px(6), 0))
         if (Path(self.studio.root) / "Ferramentas" / "plugins" / "denoise" / "deep-filter.exe").is_file():
             self.check(tab, "Reduzir ruído da voz", self.clean_var)
         self.heading(tab, "Música de fundo")
@@ -199,6 +212,56 @@ class Tools:
         self.scale(tab, self.voice_volume, 0, 200, self.set_voice)
         self.hint(tab, "O vídeo toca sem som enquanto você fala. Só grava depois que você clica.")
         self.draw_sound_extras(tab)
+
+    def show_pair(self) -> None:
+        self.pair_box.pack_forget()
+        self.pair_spot.configure(height=1)
+        if not (self.originals and self.originals[0].name.startswith("Foco-") and self.originals[0].suffix.lower() == ".mp4"):
+            return
+        import foco_mistura
+        if len(self.originals) == 1 and foco_mistura.has(self.studio.root, self.originals[0]):
+            for level, text, name in self.pair_levels.values():
+                level.set(100)
+                text.set(f"{name}: 100%")
+            self.pair_box.pack(fill="x")
+
+    def change_pair(self) -> None:
+        """Refaz a mistura dos dois sons dentro da gravação e abre ela de novo, com os cortes no lugar."""
+        if not self.ready():
+            return
+        import foco_mistura
+        root, path = self.studio.root, self.originals[0]
+        game, voice = (round(self.pair_levels[key][0].get() / 5) * 5 for key in ("jogo", "voz"))
+        if not self.flush_draft():
+            self.status.set("Não consegui guardar os cortes. Tente de novo.")
+            return
+        kept = self.draft_path
+
+        def work(_report, _progress):
+            made = foco_mistura.prepare(root, path, game, voice)
+            return lambda: self.pair_ready(made, path, kept)
+
+        self.start("extra", "Mudando o som…", work)
+
+    def pair_ready(self, made: Path, path: Path, kept: Path | None) -> None:
+        import foco_mistura
+        self.reset()
+
+        def again(tries: int = 30) -> None:
+            if not foco_mistura.swap(made, path):  # a prévia pode levar um instante para soltar o arquivo
+                if tries:
+                    self.window.after(150, lambda: again(tries - 1))
+                    return
+                made.unlink(missing_ok=True)
+                self.fail("O vídeo está aberto em outro programa. Feche e tente de novo.")
+            elif kept is not None:
+                draft.same_video(kept, path)
+            if kept is not None:
+                self.resume(kept)
+            else:
+                self.load_videos([path])
+
+        again()
 
     def draw_text_tab(self, tab) -> None:
         px = self.studio.px

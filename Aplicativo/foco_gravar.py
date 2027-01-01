@@ -84,6 +84,7 @@ class Options:
     click_color: str = "#ff3b3b"
     click_size: float = 1.0
     zoom_power: float = 1.0  # 1 = o normal
+    split: bool = False  # guardar também o som do jogo e a voz separados
 
     def __post_init__(self):
         if self.fps not in (30, 60) or self.zoom not in ZOOMS or self.size not in SIZES or self.quality not in QUALITIES:
@@ -731,9 +732,26 @@ def downloads() -> Path:
 
 def recordings(amount: int) -> list[tuple[Path, float]]:
     """As gravações mais novas, com a hora de cada uma."""
-    base = Path(PLACES["videos"]) if PLACES["videos"] else downloads()
-    found = [(path, path.stat().st_mtime) for folder in dict.fromkeys((downloads(), base, place())) for path in folder.glob("Foco-*") if path.suffix.lower() in (".mp4", ".mkv", ".webm")]
+    found = [(path, info.st_mtime) for path, info in _recorded()]
     return sorted(found, key=lambda item: item[1], reverse=True)[:amount]
+
+
+def used() -> int:
+    """Quantos bytes os vídeos do Foco ocupam."""
+    return sum(info.st_size for _path, info in _recorded())
+
+
+def _recorded() -> list:
+    base = Path(PLACES["videos"]) if PLACES["videos"] else downloads()
+    found = []
+    for folder in reels_places.spread((downloads(), base, place())):
+        for path in folder.glob("Foco-*"):
+            try:
+                if path.suffix.lower() in (".mp4", ".mkv", ".webm"):
+                    found.append((path, path.stat()))
+            except OSError:
+                pass
+    return found
 
 
 def snapshot(root: Path, source: Source, *, cursor: bool = False, folder: Path | None = None) -> Path:
@@ -1112,13 +1130,16 @@ def _pieces(root: Path, folder: Path, data: dict) -> list[_Piece]:
     return found
 
 
-def _mix(folder: Path, pieces: list[_Piece]) -> tuple[Path | None, dict[str, float], float]:
-    """Junta os sons de todos os trechos, cada um no seu tempo. Devolve o volume (pico) de cada fonte."""
+def _mix(folder: Path, pieces: list[_Piece], alone: bool = False) -> tuple[Path | None, dict[str, float], float]:
+    """Junta os sons de todos os trechos, cada um no seu tempo. Devolve o volume (pico) de cada fonte.
+
+    ``alone``: guarda também cada fonte sozinha, em ``som_<fonte>.pcm``."""
     names = sorted({name for piece in pieces for name in piece.sounds})
     if not names:
         return None, {}, 0.0
     target, peaks, short = folder / "som.pcm", dict.fromkeys(names, 0.0), 0.0
     total = 0.0
+    each = {name: (folder / f"som_{name}.pcm").open("wb") for name in names} if alone else {}
     with target.open("wb") as out:
         for piece in pieces:
             # Arredonda pelo total, para a sobra de cada trecho não se acumular.
@@ -1135,6 +1156,7 @@ def _mix(folder: Path, pieces: list[_Piece]) -> tuple[Path | None, dict[str, flo
             for start in range(0, frames, RATE):
                 count = min(RATE, frames - start)
                 block = np.zeros((count, 2), np.float32)
+                single = {name: np.zeros((count, 2), np.int16) for name in each}
                 for name, data, shift in tracks:
                     first, last = start + shift, start + shift + count
                     part = np.asarray(data[max(0, first):max(0, last)], np.float32)
@@ -1142,11 +1164,17 @@ def _mix(folder: Path, pieces: list[_Piece]) -> tuple[Path | None, dict[str, flo
                         peaks[name] = max(peaks[name], float(np.abs(part).max()) / 32768)
                         lead = max(0, -first)
                         block[lead:lead + len(part)] += part
+                        if each:
+                            single[name][lead:lead + len(part)] = part
+                for name, file in each.items():
+                    file.write(single[name].tobytes())
                 high = np.abs(block)
                 loud = high > 24000  # só o excesso é amaciado, para microfone e sistema juntos não estourarem
                 if loud.any():
                     block[loud] = np.sign(block[loud]) * (24000 + 8700 * np.tanh((high[loud] - 24000) / 8700))
                 out.write(block.round().astype(np.int16).tobytes())
+    for file in each.values():
+        file.close()
     return target, peaks, short
 
 
@@ -1346,7 +1374,8 @@ def finish(root: Path, folder: Path, report=lambda part, text: None, *, target: 
     report(0.0, "Juntando a imagem e o som…")
     pieces = _pieces(root, folder, data)
     seconds = sum(piece.seconds for piece in pieces)
-    sound, peaks, short = _mix(folder, pieces)
+    split = options.split and {"sistema", "mic"} <= {name for piece in pieces for name in piece.sounds}
+    sound, peaks, short = _mix(folder, pieces, split)
     where = Path(target) if target else place()
     where.mkdir(parents=True, exist_ok=True)
     need = sum(piece.video.stat().st_size for piece in pieces)
@@ -1355,6 +1384,11 @@ def finish(root: Path, folder: Path, report=lambda part, text: None, *, target: 
     partial = where / f"{name}.mp4.parcial"
     audio = ["-f", "s16le", "-ar", RATE, "-ac", 2, "-i", sound] if sound else []
     voice = ["-map", "1:a:0", "-c:a", "aac", "-b:a", "192k"] if sound else []
+    if split:
+        import foco_mistura
+        for alone in ("sistema", "mic"):
+            audio += ["-f", "s16le", "-ar", RATE, "-ac", 2, "-i", folder / f"som_{alone}.pcm"]
+        voice = ["-map", "1:a:0", "-map", "2:a:0", "-map", "3:a:0", *foco_mistura.AAC, *foco_mistura.labels()]
     ending = [*voice, "-t", f"{seconds:.3f}", "-map_metadata", "-1", "-movflags", "+faststart", "-f", "mp4", "-y", partial]
     box = SIZES[options.size]
     width, height = pieces[0].size
@@ -1406,7 +1440,7 @@ def finish(root: Path, folder: Path, report=lambda part, text: None, *, target: 
 def verify(root: Path, path: Path, seconds: float, options: Options, peaks: dict[str, float], short: float,
            data: dict) -> list[Check]:
     facts = json.loads(_call([_tool(root, "ffprobe"), "-v", "error", "-show_streams", "-of", "json", path], timeout=60))
-    tracks = {stream["codec_type"]: stream for stream in facts["streams"]}
+    tracks = {stream["codec_type"]: stream for stream in reversed(facts["streams"])}  # de cada tipo, vale o primeiro
     checks = []
     video = tracks.get("video")
     long = float(video.get("duration", 0)) if video else 0.0

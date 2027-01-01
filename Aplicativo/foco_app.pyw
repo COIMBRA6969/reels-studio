@@ -27,6 +27,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import foco_desenho as desenho
 import foco_gravar as motor
+import foco_programa
 import reels_keys
 import reels_places
 import reels_prefs
@@ -63,6 +64,7 @@ PARTS = {"gravar": "Gravar", "teclas": "Teclas", "minutos": "Últimos minutos", 
 MINUTES = {15: "15 segundos", 30: "30 segundos", 60: "1 minuto", 120: "2 minutos", 180: "3 minutos", 300: "5 minutos", 600: "10 minutos",
            900: "15 minutos", 1200: "20 minutos", 1800: "30 minutos", 3600: "1 hora"}
 INKS = {"#ff3b3b": "Vermelho", "#ffd43b": "Amarelo", "#37b24d": "Verde", "#4dabf7": "Azul", "#ffffff": "Branco", "#111111": "Preto"}
+SPACES = {0: "Não avisar", 5: "5 GB", 10: "10 GB", 20: "20 GB", 50: "50 GB", 100: "100 GB", 200: "200 GB"}
 CLOSING = {"perguntar": "Perguntar", "bandeja": "Ficar perto do relógio", "sair": "Fechar completamente"}
 CLICK_SIZES = {"pequeno": "Pequeno", "medio": "Médio", "grande": "Grande"}
 POWERS = {"fraco": "Fraco", "medio": "Médio", "forte": "Forte"}
@@ -74,7 +76,7 @@ DEFAULTS = {"tipo": "tela", "sistema": True, "mic": False, "mic_codigo": "padrao
             "tamanho": "original", "salvar_como": "video", "salvar_qualidade": "boa", "salvar_tamanho": "original", "gif_tamanho": "medio",
             "pasta_videos": "", "pasta_fotos": "",  # vazia = Downloads
             "clique_cor": "#ff3b3b", "clique_tamanho": "medio", "zoom_forca": "medio", "moldura": True, "desenho_cor": "#ff3b3b",
-            "replay": False, "replay_tempo": 300, "iniciar": False, "ao_fechar": "perguntar", **{f"tecla_{name}": plain for name, (_number, _text, plain) in KEYS.items()}}
+            "replay": False, "replay_tempo": 300, "iniciar": False, "cortar_aviso": True, "por_jogo": False, "aviso_espaco": 0, "separar_som": False, "ao_fechar": "perguntar", **{f"tecla_{name}": plain for name, (_number, _text, plain) in KEYS.items()}}
 
 
 
@@ -135,7 +137,7 @@ def load_settings() -> dict:
                          ("texto_letra", LETTERS), ("texto_ritmo", range(60, 261)), ("tamanho", RECORD_SIZES),
                          ("salvar_como", FORMATS), ("salvar_qualidade", SAVE_QUALITIES), ("salvar_tamanho", SAVE_SIZES),
                          ("gif_tamanho", GIF_SIZES), ("clique_cor", INKS), ("clique_tamanho", CLICK_SIZES), ("zoom_forca", POWERS),
-                         ("desenho_cor", INKS), ("replay_tempo", MINUTES), ("ao_fechar", CLOSING)):
+                         ("desenho_cor", INKS), ("replay_tempo", MINUTES), ("ao_fechar", CLOSING), ("aviso_espaco", SPACES)):
         if values[key] not in allowed:
             values[key] = DEFAULTS[key] if key != "qualidade" else motor.best_quality()
     for name, (_number, _text, plain) in KEYS.items():
@@ -171,6 +173,10 @@ def round_window(window, radius: int) -> None:
 
 def options_sound(result: motor.Result) -> bool:
     return any(check.text.endswith("gravado certinho.") for check in result.checks)
+
+
+def size_text(size: int) -> str:
+    return f"{size / (1 << 30):.1f} GB".replace(".", ",") if size >= 1 << 30 else f"{round(size / (1 << 20))} MB"
 
 
 def short_path(path: Path) -> str:
@@ -464,6 +470,8 @@ class Foco:
         self.last_part = "gravar"
         self.replay = self.note_box = None  # últimos minutos
         self.replay_wait, self.replay_error, self.replay_lock = 0.0, "", Lock()
+        self.seen = foco_programa.Seen()
+        self.saved_path, self.space_told = None, 0
         self.updates = None  # só no programa aberto de verdade: ver main
         self.tray, self.tray_failed, self.last_close = None, False, False
         window.bind("<Unmap>", self.hidden, add="+")
@@ -906,6 +914,7 @@ class Foco:
                             command=self.change_part).pack(side="left", padx=(0, p(5)))
         {"gravar": self.adjust_record, "teclas": self.adjust_keys, "minutos": self.adjust_replay, "salvar": self.adjust_save}[self.last_part](page)
         self.settle()
+        self.window.after(30, lambda: page.winfo_exists() and self.settle())  # de novo quando os textos já quebraram as linhas
 
     def change_part(self) -> None:
         self.last_part = self.part.get()
@@ -939,6 +948,8 @@ class Foco:
         self.choose(card, "Esperar antes", "contagem", COUNTS, "Tempo para você se preparar")
         self.choose(card, "Parar sozinho", "limite", LIMITS, "Bom para não esquecer gravando")
         self.switch(card, "Moldura em volta do que grava", "moldura", tip="Só você vê. Ela não sai no vídeo")
+        self.switch(card, "Separar o som do jogo e a minha voz", "separar_som", after=self.replay_changed,
+                    tip="Depois dá para mudar o volume de cada um. Só funciona com o som do computador e a voz ligados")
         self.choose(card, "Cor para desenhar", "desenho_cor", INKS, "A cor que já vem escolhida ao desenhar na tela")
         card = self.box(other, "Minha câmera")
         self.choose(card, "Formato", "camera_forma", CAMERA_SHAPES)
@@ -967,6 +978,7 @@ class Foco:
         self.small(card, "Aconteceu algo legal e você não estava gravando? Com isto ligado, é só apertar a tecla: o Foco salva o que acabou de passar.")
         self.switch(card, "Ligar", "replay", after=self.replay_switched)
         self.choose(card, "Quanto tempo salvar", "replay_tempo", MINUTES, after=self.replay_changed)
+        self.switch(card, "Botão Cortar agora no aviso", "cortar_aviso", tip="Depois de salvar, abre o vídeo no Reels Studio para cortar")
         self.switch(card, "Abrir junto com o Windows", "iniciar", after=self.startup_changed,
                     tip="O Foco já abre escondido, perto do relógio, guardando. Só vale com os últimos minutos ligados")
         self.choose(card, "Ao fechar a janela", "ao_fechar", CLOSING)
@@ -996,6 +1008,13 @@ class Foco:
         if missing or reels_places.same(*motor.PLACES.values()):
             self.small(card, f"Não achei {missing[0]}. Enquanto isso, salvo em Downloads." if missing else
                        "A pasta é a mesma, então separei em Vídeos e Fotos dentro dela.")
+        self.switch(card, "Uma pasta para cada jogo", "por_jogo",
+                    tip="O vídeo vai para uma pasta com o nome do jogo ou programa que você estava usando")
+        self.choose(card, "Avisar quando passar de", "aviso_espaco", SPACES, "Conta só os vídeos do Foco. Ele só avisa, nunca apaga",
+                    after=self.space_changed)
+        self.space_text = tk.StringVar(master=self.window, value="Vendo quanto os vídeos ocupam…")
+        self.small(card, variable=self.space_text)
+        self.space_changed()
         card = self.box(page, "Aparência")
         self.values["destaque"] = reels_prefs.get(ROOT, "destaque")
         self.choose(card, "Cor dos botões", "destaque", theme.ACCENTS, "Vale aqui e no Reels Studio", self.accent_changed)
@@ -1004,6 +1023,29 @@ class Foco:
         ttk.Button(card, text="Procurar", style="Compact.TButton", command=self.search_update).pack(side="right")
         self.small(card, variable=self.version_text)
         ttk.Button(page, text="Voltar tudo ao padrão", style="Bg.TButton", command=self.factory).pack(anchor="w")
+
+    def space_changed(self) -> None:
+        self.space_told = 0
+        Thread(target=lambda: self.events.put(("ocupado", motor.used())), daemon=True).start()
+
+    def space_note(self) -> str:
+        """Aviso quando os vídeos passam do tamanho escolhido. De novo só depois de crescer mais 10%."""
+        limit = self.values["aviso_espaco"] << 30
+        if not limit:
+            return ""
+        now = motor.used()
+        if now <= limit or now < self.space_told * 1.1:
+            return ""
+        self.space_told = now
+        return f"Seus vídeos já ocupam {size_text(now)}. Apague os que não quer mais."
+
+    def video_place(self, seconds: float, source: motor.Source | None = None) -> Path | None:
+        """A pasta do jogo, ou None para a de sempre."""
+        if not self.values["por_jogo"]:
+            return None
+        name = foco_programa.name(source.hwnd) if source is not None and source.kind == "janela" else ""
+        name = name or self.seen.most(seconds)
+        return motor.place() / name if name else None
 
     def accent_changed(self) -> None:
         reels_prefs.put(ROOT, "destaque", self.values["destaque"])
@@ -1164,21 +1206,23 @@ class Foco:
             return
         self.replay_saving, replay, seconds = True, self.replay, self.values["replay_tempo"]
         self.toast("Salvando…")
+        where = self.video_place(seconds)
 
         def work() -> None:
             try:
                 with self.replay_lock:
                     folder = replay.take(seconds)
-                result = motor.finish(ROOT, folder)
-                self.events.put(("replay_salvo", (f"Salvei! Vídeo de {motor.clock(result.seconds)} em {result.path.parent}", False)))
+                result = motor.finish(ROOT, folder, target=where)
+                text = f"Salvei! Vídeo de {motor.clock(result.seconds)} em {result.path.parent}"
+                self.events.put(("replay_salvo", ("\n".join(part for part in (text, self.space_note()) if part), False, result.path)))
             except Exception as exc:
                 if not isinstance(exc, motor.FocoError):
                     (ROOT / "foco_erro.log").write_text(traceback.format_exc(), encoding="utf-8")
-                self.events.put(("replay_salvo", (str(exc) if isinstance(exc, motor.FocoError) else "Não consegui salvar. Tente de novo.", True)))
+                self.events.put(("replay_salvo", (str(exc) if isinstance(exc, motor.FocoError) else "Não consegui salvar. Tente de novo.", True, None)))
 
         Thread(target=work, daemon=True).start()
 
-    def toast(self, text: str) -> None:
+    def toast(self, text: str, button: tuple | None = None) -> None:
         """Aviso que some sozinho e não tira a pessoa do jogo nem do programa."""
         if self.note_box is not None:
             self.note_box.destroy()
@@ -1188,7 +1232,11 @@ class Foco:
         box.overrideredirect(True)
         box.attributes("-topmost", True)
         tk.Label(box, text=text, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT, padx=p(16), pady=p(12), wraplength=p(320),
-                 justify="left").pack(padx=1, pady=1)
+                 justify="left").pack(padx=1, pady=(1, 0 if button else 1))
+        if button:
+            row = tk.Frame(box, background=theme.CARD, padx=p(16))
+            row.pack(fill="x", padx=1, pady=(0, 1))
+            ttk.Button(row, text=button[0], style="Outline.TButton", command=lambda: (box.destroy(), button[1]())).pack(anchor="w", pady=(0, p(12)))
         box.update_idletasks()
         x, y, width, height = motor.monitors()[0].rect
         box.geometry(f"{x + width - box.winfo_reqwidth() - p(20):+d}{y + p(20):+d}")
@@ -1204,7 +1252,7 @@ class Foco:
             if box.winfo_exists():
                 box.destroy()
 
-        self.window.after(3500, gone)
+        self.window.after(9000 if button else 3500, gone)
 
     def use_places(self) -> None:
         motor.PLACES.update(videos=self.values["pasta_videos"], fotos=self.values["pasta_fotos"])
@@ -1423,7 +1471,7 @@ class Foco:
                              quality=values["qualidade"], size=values["tamanho"], keys=values["teclas"],
                              camera=values["camera_codigo"] if values["camera"] and self.cameras else "",
                              camera_size=values["camera_tamanho"], camera_shape=values["camera_forma"], camera_mirror=values["camera_espelho"],
-                             camera_x=values["camera_x"], camera_y=values["camera_y"], click_color=values["clique_cor"],
+                             camera_x=values["camera_x"], camera_y=values["camera_y"], click_color=values["clique_cor"], split=values["separar_som"],
                              click_size={"pequeno": 0.65, "medio": 1.0, "grande": 1.6}[values["clique_tamanho"]],
                              zoom_power={"fraco": 0.5, "medio": 1.0, "forte": 1.6}[values["zoom_forca"]])
 
@@ -1556,7 +1604,7 @@ class Foco:
             self.window.deiconify()
             self.say(recorder.error, error=True)
             return
-        self.save(recorder.folder, recorder.error or recorder.note)
+        self.save(recorder.folder, recorder.error or recorder.note, self.video_place(recorder.elapsed(), recorder.source))
 
     # ---------- salvar e resultado ----------
     def waiting(self, text: str) -> None:
@@ -1575,14 +1623,17 @@ class Foco:
         self.settle()
         self.window.deiconify()
 
-    def save(self, folder: Path, note: str = "") -> None:
+    def save(self, folder: Path, note: str = "", where: Path | None = None) -> None:
         self.waiting("Salvando o vídeo…")
         self.note = note
 
         def work() -> None:
             try:
-                result = motor.finish(ROOT, folder, lambda part, text: self.events.put(("andou", (part, text))))
+                result = motor.finish(ROOT, folder, lambda part, text: self.events.put(("andou", (part, text))), target=where)
                 self.events.put(("salvo", (result, motor.thumbnail(ROOT, result.path, result.seconds / 2), self.latest(result.path))))
+                full = self.space_note()
+                if full:
+                    self.events.put(("espaco", full))
             except motor.FocoError as exc:
                 self.events.put(("falhou", str(exc)))
             except Exception:
@@ -1601,6 +1652,48 @@ class Foco:
         self.showing = "cortar"
         self.cutter = foco_telas.Cutter(self, page, ROOT, self.result.path, self.result.seconds, self.events, self.save_cut)
         self.settle()
+
+    def sounds(self) -> None:
+        """O volume do jogo e da voz, cada um no seu. Os sons separados continuam no vídeo, para mudar de novo depois."""
+        p, page = self.p, self.new_page("Volume", back=self.show_again)
+        self.showing = "outro"
+        card = self.box(page)
+        levels = {}
+        for key, name in (("jogo", "Som do jogo"), ("voz", "Minha voz")):
+            level, text = tk.DoubleVar(master=self.window, value=100), tk.StringVar(master=self.window, value=f"{name}: 100%")
+            tk.Label(card, textvariable=text, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(anchor="w", pady=(p(4), 0))
+            ttk.Scale(card, from_=0, to=300, variable=level, command=lambda _value, level=level, text=text, name=name:
+                      text.set(f"{name}: {round(level.get() / 5) * 5}%")).pack(fill="x", pady=(p(4), p(8)))
+            levels[key] = level
+        self.small(card, "100% é como foi gravado. Dá para mudar de novo quando quiser.")
+        ttk.Button(page, text="Salvar", style="Bg.Primary.TButton",
+                   command=lambda: self.save_sounds(*(round(levels[key].get() / 5) * 5 for key in ("jogo", "voz")))).pack(fill="x")
+        self.settle()
+
+    def save_sounds(self, game: int, voice: int) -> None:
+        import foco_mistura
+        path = self.result.path
+        self.waiting("Mudando o som…")
+
+        def work() -> None:
+            made = None
+            try:
+                made = foco_mistura.prepare(ROOT, path, game, voice)
+                good = foco_mistura.swap(made, path)
+                self.events.put(("som_pronto", "" if good else "O vídeo está aberto em outro programa. Feche e tente de novo."))
+            except (motor.FocoError, OSError, subprocess.SubprocessError):
+                self.events.put(("som_pronto", "Não consegui mudar o som. O vídeo continua como estava."))
+            finally:
+                if made is not None:
+                    made.unlink(missing_ok=True)
+
+        Thread(target=work, daemon=True).start()
+
+    def sound_done(self, problem: str) -> None:
+        self.busy = ""
+        self.show_again()
+        if problem:
+            messagebox.showinfo("Foco", problem, parent=self.window)
 
     def save_choices(self, parent) -> None:
         """Qualidade e tamanho, perguntados na hora de salvar."""
@@ -1762,6 +1855,10 @@ class Foco:
             theme.autowrap(tk.Label(row, text=text, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT, anchor="w",
                                     justify="left")).pack(side="left", fill="x", expand=True)
         ttk.Button(other, text="Abrir no Reels Studio", style="Bg.Primary.TButton", command=self.open_studio).pack(fill="x", pady=(0, p(8)))
+        if self.values["separar_som"] and result.path.suffix.lower() == ".mp4":
+            import foco_mistura
+            if foco_mistura.has(ROOT, result.path):
+                ttk.Button(other, text="Volume do jogo e da voz", style="Bg.TButton", command=self.sounds).pack(fill="x", pady=(0, p(8)))
         for buttons in ((("Ver vídeo", self.watch, ""), ("Cortar", self.cut, "Tirar o começo e o fim"), ("Abrir pasta", self.open_folder, "")),
                         (("Salvar de outro jeito", self.other_ways, "Só o som, ou uma imagem que se mexe"), ("Gravar outra", self.back, ""))):
             row = tk.Frame(other, background=theme.BG)
@@ -1808,6 +1905,16 @@ class Foco:
             subprocess.Popen(f'explorer.exe /select,"{self.result.path}"')
         else:
             self.launch(lambda: os.startfile(motor.place()))
+
+    def cut_now(self, path: Path | None) -> None:
+        if path is None or not path.is_file():
+            self.toast("Não achei esse vídeo. Ele pode ter sido apagado ou mudado de lugar.")
+            return
+        from reels_abrir import start
+        try:
+            start("Reels Studio", APP_DIR / "reels_app.pyw", "--cortar", path, cwd=ROOT)
+        except OSError:
+            self.toast("Não consegui abrir o Reels Studio.")
 
     def open_studio(self) -> None:
         if not self.result.path.is_file():
@@ -1884,6 +1991,8 @@ class Foco:
             else:
                 self.bar.refresh()
         self.watch_replay()
+        if self.values["por_jogo"] and (self.recorder is not None or self.replay is not None):
+            self.seen.look()
         self.watch_tray()
         self.listen(self.meter is not None and self.recorder is None and self.counter is None and self.window.state() == "normal")
         self.watch_camera(self.eye_view is not None and self.recorder is None and self.counter is None and self.window.state() == "normal")
@@ -1925,15 +2034,27 @@ class Foco:
                     self.end_replay()
         elif kind == "replay_salvo":
             self.replay_saving = False
-            self.toast(value[0])
+            path = value[2]
+            if path is not None:
+                self.saved_path = path
+            self.toast(value[0], ("Cortar agora", lambda: self.cut_now(path)) if path is not None and self.values["cortar_aviso"] else None)
             self.say(value[0], error=value[1])
         elif kind == "bandeja":
             if value == "salvar":
                 self.save_replay()
+            elif value == "cortar":
+                self.cut_now(self.saved_path or next((path for path, _when in motor.recordings(1)), None))
             elif value == "fechar":
                 self.window.after(1, self.quit)  # depois que esta rotina terminar
             elif self.recorder is None and not self.counter:
                 self.show_window()
+        elif kind == "ocupado":
+            if self.showing == "ajustes" and self.last_part == "salvar":
+                self.space_text.set(f"Os vídeos do Foco ocupam {size_text(value)}.")
+        elif kind == "espaco":
+            self.toast(value)
+        elif kind == "som_pronto":
+            self.sound_done(value)
         elif kind == "foto_tecla":
             self.toast(value)
         elif kind == "mics":
@@ -2025,7 +2146,7 @@ class Foco:
         elif self.tray is None and not self.tray_failed and self.keys is not None:
             from foco_bandeja import Tray
             self.tray = Tray(APP_DIR / "foco_escuro.ico", "Foco: guardando os últimos minutos",
-                             [("abrir", "Abrir o Foco"), ("salvar", "Salvar os últimos minutos"), ("fechar", "Fechar completamente")],
+                             [("abrir", "Abrir o Foco"), ("salvar", "Salvar os últimos minutos"), ("cortar", "Cortar o último vídeo"), ("fechar", "Fechar completamente")],
                              lambda name: self.events.put(("bandeja", name)))
             if not self.tray.shown:
                 self.tray.close()

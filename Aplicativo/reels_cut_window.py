@@ -153,7 +153,7 @@ class RecordingList(tk.Frame):
             self.refresh()
 
     def found(self) -> list:
-        folders = [reels_cut.downloads_folder(), *reels_places.recorded(self.studio.root)]
+        folders = reels_places.spread([reels_cut.downloads_folder(), *reels_places.recorded(self.studio.root)])
         extra = extra_folder(self.studio.root)
         if extra is not None:
             folders.append(extra)
@@ -922,6 +922,7 @@ class CutPage(FromClips, Censor, Art, Overlays, Extras, More, Tools):
         if restoring:
             self.apply_state()
         self.draw_videos()
+        self.show_pair()
         self.show_side(True)
         if self.wanted_post:
             self.window.after_idle(lambda: self.wanted_post and self.pick_post(self.wanted_post))
