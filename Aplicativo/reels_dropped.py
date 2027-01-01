@@ -122,9 +122,27 @@ def top_sheet(studio):
     return found[-1] if found else None
 
 
+PHOTO_TYPES = {".psd", ".jpg", ".jpeg", ".jfif", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".heic", ".heif", ".avif"}
+
+
+def open_sent(studio, path: Path) -> None:
+    if path.suffix.casefold() in PHOTO_TYPES:
+        studio.show_page("photo")
+        studio.photo_page.open_photo(path)
+    elif path.suffix.casefold() != ".reels":
+        studio.cut_file(path)
+    else:
+        studio.show_page("cut")
+        studio.cutter.open_received(path)
+
+
 def arrive(studio, paths) -> None:
     photos, videos, sounds = kinds(paths)
     sheet = top_sheet(studio)
+    sent = next((Path(path) for path in paths if Path(path).suffix.casefold() in (".psd", ".reels") and Path(path).is_file()), None)
+    if sent is not None and sheet is None:  # edição que alguém mandou para continuar
+        open_sent(studio, sent.resolve())
+        return
     if sheet is not None:  # uma janelinha aberta por cima recebe primeiro
         take = getattr(sheet, "take", None)
         if take is None or not take(photos, videos, sounds):

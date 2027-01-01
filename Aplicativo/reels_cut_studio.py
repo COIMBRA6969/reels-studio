@@ -247,7 +247,7 @@ class Extras:
     def draw_sound_extras(self, tab) -> None:
         px = self.studio.px
         self.beats_on = tk.BooleanVar(master=tab, value=False)
-        mark = self.keep(ttk.Checkbutton(tab, text="Marcar as batidas da música", variable=self.beats_on,
+        mark = self.keep(ttk.Checkbutton(self.only_expert(tab), text="Marcar as batidas da música", variable=self.beats_on,
                                          command=self.find_beats, style="Bg.TCheckbutton"), pady=(px(6), 0))
         theme.tooltip(mark, "Riscos na barra onde a música bate. Clicando perto, o ponto gruda nele.")
         box = self.fold(tab, "Efeitos de som")
@@ -260,7 +260,7 @@ class Extras:
 
         self.draw_reader(tab)
 
-        box = self.fold(tab, "Mudar a voz")
+        box = self.fold(self.only_expert(tab), "Mudar a voz")
         self.voice_var = tk.StringVar(master=box, value="normal")
         self.choices(box, self.voice_var, [(name, key) for key, name in fx.VOICES.items()], self.set_voice_effect, 2)
         self.press(box, "Ouvir um trecho", self.sample_voice, pady=(px(4), 0))
@@ -278,12 +278,13 @@ class Extras:
     def draw_effects_tab(self, tab) -> None:
         px = self.studio.px
         self.draw_imagefx_section(tab)
-        self.draw_move_section(tab)
+        self.draw_move_section(self.only_expert(tab))
         self.heading(tab, "Dar zoom nas falas")
         self.zoom_var = tk.IntVar(master=tab, value=0)
         self.choices(tab, self.zoom_var, [(name, key) for key, name in fx.ZOOMS.items()], self.set_zoom, 2)
         self.hint(tab, "O zoom entra numa frase e sai na outra, centrado no rosto.")
 
+        tab = self.only_expert(tab)
         self.chroma_var = tk.BooleanVar(master=tab)
         self.check(tab, "Fundo verde: trocar o fundo", self.chroma_var, self.toggle_chroma)
         self.chroma_holder = self.keep(tk.Frame(tab, bg=theme.BG))
@@ -607,7 +608,7 @@ class Extras:
             said = [(a / rate, text) for a, _b, text in reels_cut.events_of(self.sources, self.kept(), self.look)
                     if any(letter.isalnum() for letter in text)]
             if not said:
-                self.status.set("Ainda não há legenda. Na aba Texto, clique em “Escrever o que eu falo”.")
+                self.status.set("Ainda não há legenda. Em Textos, clique em “Escrever o que eu falo”.")
                 return
         else:
             text = self.reading_text.get("1.0", "end-1c").strip()
@@ -1139,7 +1140,7 @@ class Extras:
     def handles(self) -> dict | None:
         """O que dá para puxar agora: a figurinha escolhida (aba Figuras) ou o enquadramento."""
         player = self.player
-        if (player is None or not player.shown_size or player.playing or self.picking or self.talk or self.comparing
+        if (player is None or not player.shown_size or player.playing or self.picking or self.choosing_area or self.talk or self.comparing
                 or self.job is not None or not self.pieces or player.media is None):
             return None
         wide, high = player.shown_size

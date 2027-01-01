@@ -133,6 +133,8 @@ static class Iniciador
             }
         if (pastaTeste != null) return 0;
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ReelsStudio", false);
+        foreach (string chaveAbrir in new[] { @"SystemFileAssociations\.psd\shell\ReelsStudio", @"SystemFileAssociations\image\shell\ReelsStudio", @"SystemFileAssociations\video\shell\ReelsStudio", "ReelsStudio.Video", ".reels" })
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\" + chaveAbrir, false);
         using (RegistryKey chave = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
         {
             string valor = chave == null ? null : chave.GetValue("Foco") as string;

@@ -26,6 +26,7 @@ PREFS = {
     "modo_leve": ("auto", ("auto", "ligado", "desligado")),
     "foto_formato": ("jpg", ("jpg", "png")),  # antigo: agora a pergunta aparece ao salvar
     "salvar_como": ("", None),            # últimas respostas de reels_save_window, em JSON
+    "modo_tela": ("facil", ("facil", "expert")),  # reels_modes
     "letras": ("normal", ("normal", "grande")),
     "figurinha_tom": ("", ("", *(chr(code) for code in range(0x1F3FB, 0x1F400)))),
     "figurinhas_usadas": ("", None),
@@ -33,7 +34,7 @@ PREFS = {
 }
 # Sobras do próprio app em Temp. Pasta com outro nome nunca é apagada.
 LEFTOVERS = ("ajuste_", "apoio_", ".apoio_", "aovivo_", "capa_", "caption_", "commons_download_", "conferir_",
-             "corte_", "denoise_", "edicao_", "estilo_legenda_", "figurinhas_", "filtro_", "foto_ia_",
+             "corte_", "denoise_", "edicao_", "estilo_legenda_", "figurinhas_", "filtro_", "foto_ia_", "foto_psd_",
              "foto_reacao_", "guardando_", "importar_", "instagram_", "leitura_legenda_", "narracao_", "previa_",
              "reel_", "replay_", "reels_conferir_", "reels_lado_", ".reels_ref_", "referencia_", "revisar_", "roteiro_",
              "social_", "stems_", "voz_")

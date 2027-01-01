@@ -9,6 +9,17 @@ import re
 ENDING = re.compile(r"(?:_AJUSTADO(?: \d+)?|_EDITADO)+$")
 
 
+def next_stem(folder: Path, kind: str) -> str:
+    """Nome bonito para um arquivo novo: "Reels Studio - Foto 3". O número é o primeiro ainda sem uso na pasta."""
+    base = f"Reels Studio - {kind} "
+    try:
+        used = {int(found.group(1)) for item in os.listdir(folder)
+                if (found := re.match(re.escape(base) + r"(\d+)(?!\d)", item, re.I))}
+    except OSError:
+        used = set()
+    return base + str(next(number for number in range(1, len(used) + 2) if number not in used))
+
+
 def _book(folder: Path) -> Path:
     return folder / ".nomes.json"
 

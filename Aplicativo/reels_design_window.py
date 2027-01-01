@@ -129,7 +129,7 @@ class DesignWindow:
         tk.Label(row, text="Cores", bg=theme.BG, fg=theme.TEXT, font=theme.BOLD, anchor="w").pack(side="left")
         brand = ttk.Button(row, text="Minha marca", command=self.use_brand, style="Bg.Ghost.TButton", takefocus=False)
         brand.pack(side="right")
-        theme.tooltip(brand, "Põe as suas cores, a sua letra no título e o seu @. O logo vai depois: use o modelo e, em Figuras, clique em Minha marca.")
+        theme.tooltip(brand, "Põe as suas cores, a sua letra no título e o seu @. O logo vai depois: use o modelo e, em Figurinhas, clique em Minha marca.")
         self.swatches = tk.Canvas(self.side, bg=theme.BG, highlightthickness=0, height=px(40), cursor="hand2")
         self.swatches.pack(fill="x")
         self.swatches.bind("<Button-1>", self.pick_colors)
@@ -674,7 +674,7 @@ class DesignWindow:
         self.show_fields()
         self.draw_colors()
         self.request()
-        self.tell("Marca aplicada." + (" O logo: use o modelo e, em Figuras, clique em Minha marca." if brand.logo else ""), True)
+        self.tell("Marca aplicada." + (" O logo: use o modelo e, em Figurinhas, clique em Minha marca." if brand.logo else ""), True)
 
     def free_place(self, brand, own: int) -> tuple[float, float, str | None]:
         """Onde pôr o @ (desvio do meio) e a cor: perto do canto da marca, onde não há texto nem enfeite por baixo."""

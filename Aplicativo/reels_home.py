@@ -45,13 +45,13 @@ def cuts_using(root: Path, video: Path) -> bool:
 
 
 def saved_work(root: Path, most: int | None = MOST) -> list[dict]:
-    """Fotos e cortes guardados pela metade, do mais novo para o mais velho."""
+    """Fotos e cortes guardados, do mais novo para o mais velho: os por terminar e, depois, os já salvos (``done``)."""
     found = []
     for file in (Path(root) / "Projetos" / "Fotos").glob("*/projeto.json"):
         data = _read(file)
         try:
             item = {"kind": "photo", "key": file.parent.name, "name": Path(data["foto"]).name,
-                    "when": file.stat().st_mtime, "picture": None}
+                    "when": file.stat().st_mtime, "picture": None, "done": bool(data.get("pronta"))}
         except (OSError, KeyError, TypeError):
             continue
         try:
@@ -67,7 +67,7 @@ def saved_work(root: Path, most: int | None = MOST) -> list[dict]:
                 continue
             video = Path(data["videos"][0]["path"])
             found.append({"kind": "cut", "key": file, "name": video.name, "video": video,
-                          "when": float(data.get("quando") or file.stat().st_mtime), "picture": None})
+                          "when": float(data.get("quando") or file.stat().st_mtime), "picture": None, "done": bool(data.get("pronto"))})
         except (OSError, KeyError, TypeError, ValueError, IndexError):
             continue
         try:
@@ -75,7 +75,8 @@ def saved_work(root: Path, most: int | None = MOST) -> list[dict]:
                 found[-1]["picture"] = opened.convert("RGB")
         except (OSError, ValueError):
             pass
-    return sorted(found, key=lambda item: item["when"], reverse=True)[:most]
+    found.sort(key=lambda item: item["when"], reverse=True)
+    return [item for done in (False, True) for item in [item for item in found if item["done"] == done][:most]]
 
 
 class HomePage:
@@ -122,6 +123,10 @@ class HomePage:
         studio.window.bind("<Delete>", self.delete_key, add="+")
         self.grid = tk.Frame(body, bg=theme.BG)
         self.grid.pack(fill="x")
+        self.done_title = tk.Frame(self.grid, bg=theme.BG)
+        studio.label(self.done_title, "Já salvas", size=12, bg=theme.BG, bold=True).pack(side="left")
+        studio.label(self.done_title, "Clique para mexer de novo. As prontas continuam na sua pasta.", color=theme.MUTED, bg=theme.BG).pack(
+            side="left", padx=(px(10), 0))
         self.grid.bind("<Configure>", lambda _event: self.place())
         self.grid.bind("<<ReelsTheme>>", lambda _event: self.paint())
         self.empty = tk.Frame(body, bg=theme.BG)
@@ -168,7 +173,8 @@ class HomePage:
 
     def build(self) -> None:
         reel = self.reel()
-        items = ([reel] if reel else []) + self.others[:MOST - bool(reel)]
+        items = ([reel] if reel else []) + [item for item in self.others if not item["done"]][:MOST - bool(reel)] + [
+            item for item in self.others if item["done"]]
         keys = [(item["kind"], str(item["key"]), item["name"], item["when"], item.get("detail")) for item in items]
         if keys == self.shown_keys:
             self.paint()
@@ -185,8 +191,13 @@ class HomePage:
             close = tk.Label(cell, text="×", font=theme.BODY, bg=theme.INPUT, fg=theme.TEXT, cursor="hand2",
                              padx=studio.px(6), pady=0)
             close.bind("<Button-1>", lambda _event, chosen=item: self.forget(chosen))
-            button.close = close
-            for widget in (cell, button, close):
+            button.close, button.send = close, None
+            if item["kind"] != "reel":
+                button.send = tk.Label(cell, text="Mandar", font=theme.BODY, bg=theme.INPUT, fg=theme.TEXT, cursor="hand2",
+                                       padx=studio.px(8), pady=0)
+                button.send.bind("<Button-1>", lambda _event, chosen=item: self.send(chosen))
+                theme.tooltip(button.send, "Cria um arquivo para outra pessoa continuar editando")
+            for widget in filter(None, (cell, button, close, button.send)):
                 widget.bind("<Enter>", lambda _event, b=button, chosen=item: self.enter(b, chosen), add="+")
                 widget.bind("<Leave>", lambda _event, b=button, c=cell: self.studio.window.after(
                     30, self.leave, c, b), add="+")
@@ -197,16 +208,17 @@ class HomePage:
                 if studio.busy:
                     again.configure(state="disabled")
             self.cards.append((cell, button, item))
-        if len(items) > 1:
+        waiting = sum(not item.get("done") for item in items)
+        if waiting > 1:
             self.clear_all.pack(side="right")
         else:
             self.clear_all.pack_forget()
+        self.empty.pack_forget()
+        self.grid.pack_forget()
+        if not waiting:
+            self.empty.pack(anchor="w", pady=(0, studio.px(10)))
         if items:
-            self.empty.pack_forget()
             self.grid.pack(fill="x")
-        else:
-            self.grid.pack_forget()
-            self.empty.pack(anchor="w")
         self.paint()
         self.place()
 
@@ -219,9 +231,16 @@ class HomePage:
         for column in range(3):
             self.grid.grid_columnconfigure(column, weight=1 if column < columns else 0,
                                            uniform="saved" if column < columns else "")
-        for index, (cell, _button, _item) in enumerate(self.cards):
-            cell.grid(row=index // columns, column=index % columns, sticky="new",
-                      padx=(0 if index % columns == 0 else self.studio.px(10), 0), pady=(0, self.studio.px(10)))
+        row, ready = 0, [card for card in self.cards if card[2].get("done")]
+        self.done_title.grid_forget()
+        for group in ([card for card in self.cards if not card[2].get("done")], ready):
+            if group is ready and group:
+                self.done_title.grid(row=row, column=0, columnspan=columns, sticky="w", pady=(self.studio.px(8), self.studio.px(8)))
+                row += 1
+            for index, (cell, _button, _item) in enumerate(group):
+                cell.grid(row=row + index // columns, column=index % columns, sticky="new",
+                          padx=(0 if index % columns == 0 else self.studio.px(10), 0), pady=(0, self.studio.px(10)))
+            row += -(-len(group) // columns)
 
     def paint(self) -> None:
         """Miniaturas e textos; chamado de novo quando uma miniatura fica pronta."""
@@ -264,11 +283,36 @@ class HomePage:
             if resume is not None and studio.cutter.job is None and not studio.cutter.keep_changes():
                 resume(item["key"])
 
+    def send(self, item: dict) -> None:
+        """Abre a edição e já cria o arquivo para mandar."""
+        if item["kind"] == "cut":
+            self.resume(item)
+            cutter = self.studio.cutter
+
+            def when(tries: int = 300) -> None:
+                if cutter.ready() and cutter.draft_path is not None and cutter.restore is None:
+                    cutter.send()
+                elif tries and cutter.job is not None:
+                    cutter.window.after(100, lambda: when(tries - 1))
+
+            cutter.window.after(300, when)
+            return
+        self.studio.show_page("photo")
+        page = self.studio.photo_page
+        if page.draft == item["key"] and page.state is not None:
+            page.send()
+        elif page.job is None:
+            page.resume(item["key"])
+            page.send_next = item["key"] if page.job == "resume" else None
+
     # -- excluir ----------------------------------------------------------
     def enter(self, button, item: dict) -> None:
         self.hover = item
         button.close.place(in_=button, relx=1.0, x=-self.studio.px(4), y=self.studio.px(4), anchor="ne")
         button.close.lift()
+        if button.send is not None:
+            button.send.place(in_=button, relx=1.0, rely=1.0, x=-self.studio.px(4), y=-self.studio.px(4), anchor="se")
+            button.send.lift()
 
     def leave(self, cell, button) -> None:
         if not cell.winfo_exists():
@@ -276,12 +320,16 @@ class HomePage:
         under = cell.winfo_containing(*cell.winfo_pointerxy())
         if under is None or not (str(under) + ".").startswith(str(cell) + "."):
             button.close.place_forget()
+            if button.send is not None:
+                button.send.place_forget()
             self.hover = None
 
     def menu(self, event, item: dict) -> None:
         menu = self.context = tk.Menu(self.studio.window, tearoff=False, font=theme.BODY, bg=theme.INPUT,
                                       fg=theme.TEXT, activebackground=theme.ACCENT_MARK, activeforeground="white")
         menu.add_command(label="Continuar", command=lambda: self.resume(item))
+        if item["kind"] != "reel":
+            menu.add_command(label="Mandar para alguém", command=lambda: self.send(item))
         menu.add_command(label="Excluir desta lista", command=lambda: self.forget(item))
         menu.tk_popup(event.x_root, event.y_root)
 
@@ -355,7 +403,7 @@ class HomePage:
         from tkinter import messagebox
 
         reel = self.reel()
-        items = ([reel] if reel else []) + saved_work(self.studio.root, None)
+        items = ([reel] if reel else []) + [item for item in saved_work(self.studio.root, None) if not item["done"]]
         window = self.studio.window
         if not items or not messagebox.askyesno(
                 "Limpar tudo", f"Tirar os {len(items)} itens da lista?\n\n"

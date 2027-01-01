@@ -21,6 +21,7 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 import reels_emoji
+import reels_names
 from reels_formats import POSTS
 from reels_stickers import put
 
@@ -799,16 +800,11 @@ def improve(image: Image.Image) -> dict:
 
 
 # ---------------------------------------------------------------- salvar
-def free_name(folder: Path, stem: str, suffix: str = ".jpg") -> Path:
-    stem = re.sub(r"_EDITADA(?: \d+)?$", "", stem)[:120]
-    for number in range(1, 10_000):
-        path = folder / (f"{stem}_EDITADA{suffix}" if number == 1 else f"{stem}_EDITADA {number}{suffix}")
-        if not path.exists():
-            return path
-    raise OSError("Há cópias demais desta foto. Mude o nome da original.")
+def free_name(folder: Path, suffix: str = ".jpg") -> Path:
+    return folder / f"{reels_names.next_stem(folder, 'Foto')}{suffix}"
 
 
-def save(image: Image.Image, folder: Path, stem: str, png: bool = False, quality: int = 95) -> Path:
+def save(image: Image.Image, folder: Path, png: bool = False, quality: int = 95) -> Path:
     """Grava uma cópia nova: PNG se pedido ou se o fundo é transparente, JPG nos outros casos."""
     folder.mkdir(parents=True, exist_ok=True)
     suffix = ".png" if png or image.mode == "RGBA" else ".jpg"
@@ -823,7 +819,7 @@ def save(image: Image.Image, folder: Path, stem: str, png: bool = False, quality
             check.load()
             if check.size != image.size:
                 raise OSError("A foto não foi gravada por inteiro.")
-        target = free_name(folder, stem, suffix)
+        target = free_name(folder, suffix)
         os.rename(partial, target)  # no Windows falha se o nome já existir: nunca troca outra foto
     except BaseException:
         Path(partial).unlink(missing_ok=True)

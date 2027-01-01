@@ -11,6 +11,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 import math
+import subprocess
 import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, ttk
@@ -28,24 +29,30 @@ from reels_formats import POSTS, titles
 from reels_photos import PHOTO_SUFFIXES, read_photo
 from reels_stickers import EMOJIS, KINDS, MAX_STICKERS, Sticker, box_of, drawn, missing, picture_ok, touched
 import reels_keys
+from reels_modes import MENU, Modes
 import reels_places
 import reels_prefs
 import reels_sheet
 import reels_theme as theme
 
-PHOTO_TYPES = [("Fotos", tuple(f"*{suffix}" for suffix in sorted(PHOTO_SUFFIXES))), ("Todos os arquivos", "*.*")]
+PHOTO_TYPES = [("Fotos", tuple(f"*{suffix}" for suffix in sorted({*PHOTO_SUFFIXES, ".psd"}))), ("Todos os arquivos", "*.*")]
 PREVIEW_EDGE = 1300
 UNDO_BYTES = 350_000_000  # fotos guardadas para o Desfazer
 CUTOUT_NEEDS = 2.2  # GB livres para a IA recortar sem travar o PC
-TABS = {"ia": "IA", "ajustes": "Ajustes", "retocar": "Retocar", "cortar": "Cortar", "fundo": "Fundo", "texto": "Texto",
-        "figuras": "Figuras", "moldura": "Borda"}
+TABS = {"ia": "Melhorar", "ajustes": "Luz e cor", "fundo": "Fundo", "cortar": "Cortar/girar", "texto": "Escrever", "figuras": "Figurinhas",
+        "retocar": "Retoques", "moldura": "Borda"}
+TAB_TIPS = {"ia": "A IA melhora a foto, deixa mais nítida ou maior, e edita várias de uma vez.", "ajustes": "Clarear, escurecer, mudar as cores e criar filtros.",
+            "fundo": "Tirar, desfocar ou trocar o fundo.", "cortar": "Tamanho, corte, girar e endireitar.", "texto": "Escrever na foto.",
+            "figuras": "Figurinhas, logo e esconder rosto ou placa.", "retocar": "Apagar mancha e iluminar um lugar.",
+            "moldura": "Borda em volta e várias fotos numa só."}
 SLIDERS = {
-    "Luz": (("exposure", "Exposição", -100), ("brightness", "Luz do meio", -100), ("contrast", "Contraste", -100),
+    "Luz": (("exposure", "Luz forte (exposição)", -100), ("brightness", "Clarear ou escurecer", -100), ("contrast", "Contraste", -100),
             ("highlights", "Partes claras", -100), ("shadows", "Partes escuras", -100)),
     "Cor": (("saturation", "Força das cores", -100), ("warmth", "Frio ou quente", -100), ("tint", "Verde ou rosa", -100)),
     "Detalhe": (("sharpness", "Nitidez", 0), ("clarity", "Clareza", 0), ("haze", "Tirar névoa", 0),
                 ("noise", "Tirar granulado", 0), ("skin", "Suavizar a pele", 0)),
     "Efeito": (("vignette", "Escurecer os cantos", 0), ("fade", "Desbotar", 0), ("grain", "Granulado de filme", 0))}
+BASIC = ("brightness", "contrast", "saturation", "warmth", "sharpness")  # os que aparecem no modo Fácil
 PLACES = {"tudo": "Tudo", "pessoa": "Só pessoa", "fundo": "Só fundo"}
 CLOSEST = 8  # quantas vezes a vista aproxima
 PLAIN = dict(ratio="original", zoom=0, turns=0, flip=False, angle=0.0, lean=0, side=0)
@@ -136,9 +143,12 @@ def patch_cut(cut: Image.Image, base: Image.Image, where: Image.Image) -> Image.
     return made
 
 
-class PhotoPage:
+class PhotoPage(Modes):
+    first_tab = "ia"
+
     def __init__(self, studio, page: tk.Frame):
         self.studio, self.window = studio, page
+        self.start_modes()
         self.source: Path | None = None
         self.back: int | None = None  # posição da foto na lista do Reel, quando veio de lá
         self.state: State | None = None
@@ -164,6 +174,8 @@ class PhotoPage:
         self.drafts = Drafts(studio.root)
         self.draft: str | None = None  # onde esta edição está guardada
         self.draft_due = self.draft_thread = None
+        self.send_next: str | None = None  # edição aberta pela tela inicial só para mandar
+        self.show_sent = True
         self.draft_ok = True
         self.shown_box = (0, 0, 1, 1)  # onde a foto está na tela (maior que a tela quando a vista aproxima)
         self.wand_at: tuple[int, int] | None = None  # onde o mouse está com a Varinha
@@ -191,6 +203,7 @@ class PhotoPage:
         self.resume_button = studio.button(top, "Continuar…", self.resume_menu, style="Bg.Ghost.TButton")
         theme.tooltip(self.resume_button, "Volta a uma foto que você já estava editando.")
         studio.label(top, "Editar foto", size=16, bg=theme.BG, bold=True).pack(side="left")
+        self.draw_mode(top)
         self.name_text = tk.StringVar(master=window, value="A foto original nunca é alterada.")
         studio.flow(top, variable=self.name_text, bg=theme.BG).pack(side="left", fill="x", expand=True, padx=px(12))
 
@@ -210,6 +223,8 @@ class PhotoPage:
         for button in (self.undo_button, self.redo_button, self.compare_button, self.reset_button):
             button.pack(side="left", padx=(0, px(6)))
         self.save_button = studio.button(actions, "Salvar foto", self.save, style="Bg.Primary.TButton")
+        self.send_button = studio.button(actions, "Mandar", self.send, style="Bg.TButton")
+        theme.tooltip(self.send_button, "Cria um arquivo .psd para outra pessoa continuar editando, aqui ou no Photoshop, Photopea e outros.")
         self.use_button = studio.button(actions, "Usar no meu Reel", self.use, style="Bg.Primary.TButton")
         self.folder_button = studio.button(actions, "Abrir pasta", self.open_folder, style="Bg.TButton")
         self.cancel_button = studio.button(actions, "Cancelar", self.cancel, style="Bg.TButton")
@@ -229,17 +244,31 @@ class PhotoPage:
         self.post_box.bind("<<ComboboxSelected>>", self.pick_post)
         self.post_text = tk.StringVar(master=window)
         studio.flow(where, variable=self.post_text, bg=theme.BG).pack(fill="x", pady=(px(3), 0))
-        self.tab = tk.StringVar(master=window, value="ia")
-        tabs = tk.Frame(side, bg=theme.BG)
-        tabs.pack(fill="x", pady=(0, px(8)))
+        self.tab = tk.StringVar(master=window, value=MENU if self.easy else self.first_tab)
+        self.tab_row = tk.Frame(side, bg=theme.BG)
+        self.tab_row.pack(fill="x")
+        tabs = self.tab_grid = tk.Frame(self.tab_row, bg=theme.BG)
+        self.draw_back(self.tab_row)
         for index, (key, name) in enumerate(TABS.items()):
-            tabs.grid_columnconfigure(index % 4, weight=1, uniform="abas")
-            ttk.Radiobutton(tabs, text=name, value=key, variable=self.tab, command=self.show_tab,
-                            style="Bg.Segment.TRadiobutton").grid(row=index // 4, column=index % 4, sticky="ew",
-                                                                     padx=1, pady=1)
+            tabs.grid_columnconfigure(index % 3, weight=1, uniform="abas")
+            made = ttk.Radiobutton(tabs, text=name, value=key, variable=self.tab, command=self.show_tab, style="Bg.Segment.TRadiobutton")
+            made.grid(row=index // 3, column=index % 3, sticky="ew", padx=1, pady=1)
+            theme.tooltip(made, TAB_TIPS[key])
         self.scroll = theme.ScrollPage(side)
         self.scroll.pack(fill="both", expand=True)
-        self.panels = {key: tk.Frame(self.scroll.inner, bg=theme.BG) for key in TABS}
+        self.panels = {key: tk.Frame(self.scroll.inner, bg=theme.BG) for key in (MENU, *TABS)}
+        self.draw_menu(self.panels[MENU], "O que você quer fazer?", (
+            ("Melhorar sozinho", "A IA olha a foto e acerta luz, cor e fundo.", "ia", self.auto_edit),
+            ("Mudar a luz e as cores", "Clarear, escurecer e deixar as cores mais fortes.", "ajustes", None),
+            ("Tirar ou trocar o fundo", "Desfocar, pôr uma cor, outra foto ou deixar sem fundo.", "fundo", None),
+            ("Cortar ou girar", "Escolha o tamanho e o pedaço que aparece.", "cortar", None),
+            ("Escrever na foto", "Ponha um texto e arraste para o lugar.", "texto", None),
+            ("Pôr figurinha ou logo", "Setas, emojis ou uma imagem sua.", "figuras", None),
+            ("Esconder rosto ou placa", "Cobre com quadradinhos. Arraste para cima do que quer esconder.", "figuras", lambda: self.add_figure("esconder")),
+            ("Apagar uma mancha", "Clique em cima da mancha, espinha ou sujeirinha.", "retocar", lambda: (self.retouch.set("mancha"), self.switch_retouch())),
+            ("Deixar mais nítida", "Melhora uma foto borradinha.", "", lambda: self.enhance(1)),
+            ("Borda ou juntar fotos", "Borda em volta ou várias fotos numa só.", "moldura", None)),
+            "Os filtros prontos ficam embaixo da foto: é só clicar num deles.", lambda parent, text, action, style: self.button(parent, text, action, style=style))
         self.draw_ai(self.panels["ia"])
         self.draw_adjust(self.panels["ajustes"])
         self.draw_crop(self.panels["cortar"])
@@ -287,6 +316,7 @@ class PhotoPage:
         self.view.bind("<Leave>", lambda _event: self.leave())
         self.keys = reels_keys.Keys(self.studio.window, self.studio.root, "foto", {
             "desfazer": self.undo, "refazer": self.redo, "salvar": self.save, "colar": self.paste}, self.shortcut)
+        self.apply_mode()
         self.show_tab()
 
     def heading(self, parent, text: str, first: bool = False) -> None:
@@ -362,6 +392,7 @@ class PhotoPage:
         px = self.studio.px
         self.strength = self.slider(panel, "Força do filtro", 0, 100,
                                     lambda value: self.set_edits("força", strength=value), unit="%")
+        whole, panel = panel, self.only_expert(panel)
         self.heading(panel, "Mudar as cores em")
         self.area = tk.StringVar(master=self.window, value="tudo")
         self.segment(panel, PLACES, self.area, self.place_area, 3)
@@ -377,10 +408,12 @@ class PhotoPage:
             button.pack(fill="x", pady=(0, px(4)))
         self.sliders = {}
         for group, items in SLIDERS.items():
-            self.heading(panel, group)
+            basic = any(name in BASIC for name, _title, _low in items)
+            self.heading(whole if basic else self.only_expert(whole), group)
             for name, title, low in items:
-                self.sliders[name] = self.slider(panel, title, low, 100,
+                self.sliders[name] = self.slider(whole if name in BASIC else self.only_expert(whole), title, low, 100,
                                                  lambda value, name=name: self.set_edits(name, **{name: value}))
+        panel = self.only_expert(whole)
         self.heading(panel, "Mudar uma cor só")
         self.hue = tk.StringVar(master=self.window, value="Azul")
         self.segment(panel, {name: name for name in HUES}, self.hue, self.load_controls, 3)
@@ -412,7 +445,8 @@ class PhotoPage:
                      lambda: self.set_edits("sobra", fill=self.fill.get()), 3)
         self.angle = self.slider(panel, "Endireitar", -45, 45, lambda value: self.set_edits("ângulo", angle=float(value)),
                                  unit="°")
-        self.leans = {name: self.slider(panel, title, -100, 100, lambda value, name=name: self.set_edits("inclinar", **{name: value}))
+        tilted = self.only_expert(panel)
+        self.leans = {name: self.slider(tilted, title, -100, 100, lambda value, name=name: self.set_edits("inclinar", **{name: value}))
                       for name, title in (("lean", "Prédio torto (cima e baixo)"), ("side", "Foto tirada de lado"))}
         self.heading(panel, "Girar")
         row = tk.Frame(panel, bg=theme.BG)
@@ -453,6 +487,7 @@ class PhotoPage:
                 row=0, column=column, sticky="ew", padx=1)
         self.size_text = tk.StringVar(master=self.window)
         self.studio.flow(panel, variable=self.size_text, bg=theme.BG).pack(fill="x", pady=(px(4), 0))
+        panel = self.only_expert(panel)
         self.heading(panel, "Várias fotos de uma vez")
         self.many_way = tk.StringVar(master=self.window, value="ia")
         self.segment(panel, {"ia": "IA em cada uma", "igual": "Igual a esta"}, self.many_way, lambda: None, 2)
@@ -464,7 +499,7 @@ class PhotoPage:
     def draw_retouch(self, panel) -> None:
         px = self.studio.px
         self.retouch = tk.StringVar(master=self.window, value="luz")
-        self.segment(panel, {"luz": "Pontos de luz", "mancha": "Apagar mancha"}, self.retouch, self.switch_retouch, 2)
+        self.segment(panel, {"mancha": "Apagar mancha", "luz": "Iluminar um lugar"}, self.retouch, self.switch_retouch, 2)
         self.light_box, self.spot_box = tk.Frame(panel, bg=theme.BG), tk.Frame(panel, bg=theme.BG)
         self.studio.flow(self.light_box, "Clique na foto para pôr uma luz. Arraste para mudar de lugar.", bg=theme.BG).pack(
             fill="x", pady=(px(10), px(6)))
@@ -1015,9 +1050,9 @@ class PhotoPage:
                        activebackground=theme.ACCENT_MARK, activeforeground="white")
         self.menu_images = []
         today = time.strftime("%d/%m")
-        for code, name, when, mini in found:
+        for code, name, when, mini, done in found:
             day, hour = time.strftime("%d/%m", time.localtime(when)), time.strftime("%H:%M", time.localtime(when))
-            label = f"  {name if len(name) < 34 else name[:31] + '…'}   {'hoje' if day == today else day}, {hour}"
+            label = f"  {'✓ ' if done else ''}{name if len(name) < 34 else name[:31] + '…'}   {'hoje' if day == today else day}, {hour}"
             try:
                 with Image.open(mini) as opened:
                     image = ImageTk.PhotoImage(ImageOps.fit(opened.convert("RGB"), (self.studio.px(36),) * 2), master=self.window)
@@ -1115,7 +1150,7 @@ class PhotoPage:
         self.change(state, "modelo")
         self.last_change, self.figure = ("", 0.0), -1
         self.load_controls()
-        self.status.set(f"Modelo “{name}” aplicado." + (" Troque o texto na aba Texto." if state.text.content.strip() else ""))
+        self.status.set(f"Modelo “{name}” aplicado." + (" Troque o texto em Escrever." if state.text.content.strip() else ""))
 
     def keep_model(self) -> None:
         import reels_photo_models as models
@@ -1316,7 +1351,94 @@ class PhotoPage:
         if self.keep_changes():
             return
         path, self.back = Path(path), back
+        if path.suffix.casefold() == ".psd":
+            self.open_psd(path)
+            return
         self.begin("open", "Abrindo a foto…", lambda report, progress: (path, read_with_alpha(path)))
+
+    def open_psd(self, path: Path) -> None:
+        """Um .psd daqui continua de onde a outra pessoa parou; o de outro programa abre como foto."""
+        import reels_photo_send as sending
+        if not sending.has_edit(path):
+            if self.easy:
+                self.begin("open", "Abrindo a foto…", lambda report, progress: (path, (sending.flat(path), None)))
+            else:
+                self.begin("layers", "Separando as partes…", lambda report, progress: (path, self.read_layers(path)))
+            return
+
+        def work(report, progress):
+            code, note = sending.receive(path, self.drafts)
+            try:
+                return code, self.drafts.read(code, State, read_with_alpha), note
+            except Exception as error:
+                self.drafts.drop(code)
+                raise sending.SendError("Este arquivo está incompleto ou estragado. Peça para mandarem de novo.") from error
+
+        self.begin("received", "Abrindo a edição que mandaram…", work)
+
+    def read_layers(self, path: Path):
+        import reels_photo_send as sending
+        import tempfile
+        scratch = self.studio.root / "Temp"
+        scratch.mkdir(exist_ok=True)
+        try:
+            return sending.split(path, Path(tempfile.mkdtemp(prefix="foto_psd_", dir=scratch)), MAX_STICKERS)
+        except sending.SendError:
+            raise
+        except ValueError:  # tipo de PSD que só abre inteiro
+            return sending.flat(path), [], None
+
+    def layers_came(self, path: Path, photo, found, same) -> None:
+        if found and not same and not messagebox.askyesno(
+                "Abrir em partes", "Separando as partes, a imagem fica um pouco diferente, porque ela usa efeitos de outro programa.\n\n"
+                "Abrir em partes mesmo assim? Se escolher Não, abre como uma foto só.", parent=self.window):
+            import reels_photo_send as sending
+            photo, found = sending.flat(path), []
+        self.opened(path, photo, None)
+        if found:
+            self.change(replace(self.state, stickers=tuple(found)), "camadas")
+            self.past.clear()
+            self.tab.set("figuras")
+            self.show_tab()
+        self.status.set("Cada parte virou uma figura: clique nela para mover, aumentar ou tirar." if found else
+                        "Abri como uma foto só: este arquivo não tem partes separadas.")
+        self.sync()
+
+    def send(self) -> None:
+        """Cria o .psd com as camadas e a edição inteira, e mostra o arquivo na pasta."""
+        if not self.ready():
+            return
+        state = self.state
+        if any(item.kind == "esconder" for item in state.stickers) and not messagebox.askyesno(
+                "Mandar para alguém", "Você escondeu uma parte da foto. Neste arquivo vai também a foto original, então quem receber "
+                "consegue ver o que está escondido.\n\nCriar assim mesmo?", default="no", icon="warning", parent=self.window):
+            return
+        note = reels_sheet.ask("Mandar para alguém", "Quer deixar um recado? Pode ficar em branco.", parent=self.window)
+        if note is None:
+            return
+        import reels_photo_send as sending
+        self.keep_now(wait=True)
+        if not self.draft_ok or self.draft is None:
+            self.fail("Não consegui preparar o arquivo. Confira se há espaço no disco.")
+            return
+        code, original = self.draft, self.original_cut or self.original
+        folder = reels_places.photos(self.studio.root)
+
+        def work(report, progress):
+            gone = missing(state.stickers)
+            if gone:
+                raise ValueError(f"A imagem {gone[0]} não está mais no lugar. Tire essa figura ou ponha de novo.")
+            person = self.person(state)
+            source = engine.compose(state.base, state.cut, state.background, self.picture(state.background.picture))
+            found = sending.layers(original, state, source, person, lambda image: engine.shine(image, state.edits.lights, person))
+            return sending.send(folder, self.drafts, code, note.strip(), found)
+
+        self.begin("send", "Criando o arquivo para mandar…", work)
+
+    def sent(self, path: Path) -> None:
+        self.status.set(f"Pronto! É só mandar o arquivo {path.name}. Pelo WhatsApp, mande como documento.")
+        if self.show_sent:
+            subprocess.Popen(f'explorer.exe /select,"{path}"')
 
     def opened(self, path: Path, photo: Image.Image, cut: Image.Image | None) -> None:
         self.source, self.original, self.original_cut = path, photo, cut
@@ -1327,7 +1449,7 @@ class PhotoPage:
         self.near, self.aim, self.sharp = 1.0, (.5, .5), None
         self.state = State(photo, cut=cut, background=Background("transparente") if cut else Background())
         self.name_text.set(path.name if len(path.name) < 48 else path.name[:44] + "…")
-        self.status.set("Clique em Editar com IA, escolha um filtro ou mexa você nas abas ao lado.")
+        self.status.set("Escolha um filtro embaixo da foto ou o que você quer fazer, ao lado.")
         self.load_controls()
         self.request()
 
@@ -1407,13 +1529,13 @@ class PhotoPage:
     def save_as(self, chosen: dict, size: tuple[int, int]) -> None:
         if not self.ready():
             return
-        state, folder, stem = self.state, reels_places.photos(self.studio.root), self.source.stem
+        state, folder = self.state, reels_places.photos(self.studio.root)
 
         def work(report, progress):
             made = self.result(state, exact=chosen["tamanho"] == "rede")
             if chosen["tamanho"] in ("medio", "leve"):
                 made = made.resize(size, Image.Resampling.LANCZOS)
-            return engine.save(made, folder, stem, chosen["tipo"] == "png", int(chosen["qualidade"]))
+            return engine.save(made, folder, chosen["tipo"] == "png", int(chosen["qualidade"]))
         self.begin("save", "Salvando a foto…", work)
 
     def use(self) -> None:
@@ -1489,12 +1611,24 @@ class PhotoPage:
         if job == "open":
             path, (photo, cut) = value
             self.opened(path, photo, cut)
-        elif job == "resume":
-            code, (path, photo, cut, state, done) = value
+        elif job == "layers":
+            self.layers_came(value[0], *value[1])
+        elif job in ("resume", "received"):
+            code, (path, photo, cut, state, done) = value[:2]
             self.opened(path, photo, cut)
             self.state, self.draft, self.dirty = state, code, not done
             self.load_controls()
-            self.status.set("Aqui está, do jeito que você deixou.")
+            self.status.set("Aqui está, do jeito que você deixou." if job == "resume" else
+                            "Aqui está a edição que mandaram. Clique em Antes e depois para comparar.")
+            if job == "received":
+                self.keep_soon()
+                if value[2]:
+                    messagebox.showinfo("Recado de quem mandou", value[2], parent=self.window)
+            elif self.send_next == code:
+                self.window.after_idle(self.send)
+            self.send_next = None
+        elif job == "send":
+            self.sent(value)
         elif job == "save":
             self.saved, self.dirty, self.last_edits = value, False, self.state.edits
             self.keep_soon()
@@ -1653,7 +1787,7 @@ class PhotoPage:
                         edits = auto.styled(auto.read(photo, None, helper.faces(photo)), style, 100)
                     source = cut or photo
                     made = engine.render(engine.shine(source, edits.lights), engine.settle(edits, *photo.size), exact=True)
-                    saved.append(engine.save(made, folder, path.stem, png, quality))
+                    saved.append(engine.save(made, folder, png, quality))
                 except (PhotoAIError, ValueError, OSError):
                     if not helper.cancelled:
                         wrong.append(path.name)
@@ -2514,6 +2648,7 @@ class PhotoPage:
 
     # -- botões e abas --------------------------------------------------------------------------
     def show_tab(self) -> None:
+        self.show_tabs(self.tab_grid, fill="x", pady=(0, self.studio.px(8)))
         for key, panel in self.panels.items():
             if key == self.tab.get():
                 panel.pack(fill="both", expand=True, padx=(0, self.studio.px(6)))
@@ -2581,7 +2716,7 @@ class PhotoPage:
             self.forget_button.pack(fill="x", pady=(self.studio.px(6), 0))
             enabled(self.forget_button, ready)
         self.sync_background()
-        for button in (self.save_button, self.use_button, self.folder_button, self.cancel_button):
+        for button in (self.save_button, self.send_button, self.use_button, self.folder_button, self.cancel_button):
             button.pack_forget()
         if self.helper is not None:
             self.cancel_button.pack(side="right")
@@ -2589,9 +2724,12 @@ class PhotoPage:
             self.use_button.configure(text="Pôr no lugar da antiga" if self.back is not None else "Usar no meu Reel")
             self.use_button.pack(side="right")
             self.folder_button.pack(side="right", padx=(0, self.studio.px(8)))
+            self.send_button.pack(side="right", padx=(0, self.studio.px(8)))
         else:
             self.save_button.pack(side="right")
+            self.send_button.pack(side="right", padx=(0, self.studio.px(8)))
             enabled(self.save_button, ready)
+        enabled(self.send_button, ready)
         kind = state.background.kind if state is not None and state.cut is not None else ""
         for name, box in (("desfocar", self.blur_box), ("cor", self.color_box), ("foto", self.picture_box)):
             box.pack(fill="x") if kind == name else box.pack_forget()

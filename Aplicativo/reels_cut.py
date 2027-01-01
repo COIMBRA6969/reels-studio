@@ -37,6 +37,7 @@ import reels_cut_layers as layers
 import reels_denoise
 import reels_formats
 import reels_photo_edit
+import reels_names
 import reels_places
 import reels_prefs
 import reels_stickers as stickers
@@ -75,6 +76,7 @@ class Look:
     stickers: tuple = ()  # reels_stickers.Sticker; tempos do vídeo pronto
     captions: tuple = ()  # reels_cut_layers.Phrase; tempos do vídeo original
     caption_style: layers.Style = layers.Style()
+    area: tuple = ()  # (x, y, largura, altura), de 0 a 1 no quadro já virado: só este canto fica
     size: float = 0.0  # enquadramento: 0 = automático; senão, quantas vezes o "caber inteiro"
     pan: tuple = (0.5, 0.5)  # para onde a cena anda dentro do formato (0 a 1)
     insets: tuple = ()  # vídeos na telinha
@@ -108,6 +110,7 @@ class Look:
                 or self.join_fit not in ("blur", "cover") or self.transition not in join.TRANSITIONS
                 or len(self.more) >= join.MAX_VIDEOS or len(self.stickers) > stickers.MAX_STICKERS
                 or not 0 <= self.size <= 40 or len(self.pan) != 2 or any(not 0 <= v <= 1 for v in self.pan)
+                or self.area and (len(self.area) != 4 or not all(0 <= v <= 1 for v in self.area) or min(self.area[2:]) < .02)
                 or self.zoom not in fx.ZOOMS or self.steady not in fx.STEADY or self.voice_effect not in fx.VOICES
                 or any(factor not in timing.SPEEDS for _, _, factor in self.speeds)
                 or any(not 0 < seconds <= timing.HOLD_MOST for _, seconds in self.holds)
@@ -181,7 +184,7 @@ def _facts(root: Path, path: Path) -> dict:
             "rate": min(60, max(24, round(rate)))}
 
 
-def _save(root: Path, source: Path, ending: str, build) -> Path:
+def _save(root: Path, name: str, build) -> Path:
     """Build in a temporary folder, then copy to a free name in Cortados."""
     folder, scratch = reels_places.videos(root, "Cortados"), Path(root) / "Temp"
     folder.mkdir(exist_ok=True)
@@ -194,9 +197,9 @@ def _save(root: Path, source: Path, ending: str, build) -> Path:
             if isinstance(exc, CompareError):
                 raise
             raise CutError("Não consegui salvar o vídeo. Confira o espaço no disco e tente de novo.") from exc
-        stem, number = source.stem[:120], 1
+        number = 1
         while True:
-            target = folder / f"{stem}{ending}{'' if number == 1 else f' {number}'}.mp4"
+            target = folder / f"{name or reels_names.next_stem(folder, 'Vídeo')}{'' if number == 1 or not name else f' {number}'}.mp4"
             number += 1
             try:
                 with made.open("rb") as origin, target.open("xb") as copy:
@@ -342,6 +345,12 @@ def crop_box(width: int, height: int, ratio: float) -> tuple[int, int]:
             else (width, _even(width / ratio, height)))
 
 
+def area_box(width: int, height: int, area) -> tuple[int, int, int, int]:
+    """O canto escolhido, em pontos pares do quadro já virado."""
+    wide, tall = _even(area[2] * width, width), _even(area[3] * height, height)
+    return min(width - wide, round(area[0] * width / 2) * 2), min(height - tall, round(area[1] * height / 2) * 2), wide, tall
+
+
 def layout(width: int, height: int, look: Look) -> tuple[int, int, int, int]:
     """Como ``_shape``, já na resolução escolhida no "Salvar"."""
     shape = _shape(width, height, look)
@@ -359,6 +368,9 @@ def _shape(width: int, height: int, look: Look) -> tuple[int, int, int, int]:
     """Largura e altura do vídeo pronto e da cena dentro dele, a partir do quadro antes de girar. Nunca amplia."""
     if look.turns % 2:
         width, height = height, width
+    if look.area:
+        wide, tall = area_box(width, height, look.area)[2:]
+        return wide, tall, wide, tall
     ratio = reels_photo_edit.ratio_of(look.ratio)
     if ratio is None:
         return width, height, width, height
@@ -392,8 +404,8 @@ def _size(video: dict) -> tuple[int, int]:
 
 
 def framed(look: Look) -> bool:
-    """A pessoa mexeu no enquadramento: tamanho, posição ou fundo liso."""
-    return look.ratio != "original" and (bool(look.size) or tuple(look.pan) != (0.5, 0.5)
+    """A pessoa mexeu no enquadramento: área escolhida, tamanho, posição ou fundo liso."""
+    return bool(look.area) or look.ratio != "original" and (bool(look.size) or tuple(look.pan) != (0.5, 0.5)
                                          or look.fit in ("black", "white"))
 
 
@@ -405,6 +417,12 @@ def placement(source: tuple[int, int], first: tuple[int, int], look: Look):
     """
     wide, tall = layout(*first, look)[:2]
     width, height = source[::-1] if look.turns % 2 else source
+    if look.area:
+        x, y, across, down = area_box(width, height, look.area)
+        if source != first:  # vídeo juntado de outro formato: o meio da área, sem esticar
+            cw, ch = crop_box(across, down, wide / tall)
+            x, y, across, down = x + (across - cw) // 4 * 2, y + (down - ch) // 4 * 2, cw, ch
+        return (wide, tall), (x, y, across, down), (wide, tall), (0, 0)
     covering = look.fit == "cover" and not look.size
     scale = max(wide / width, tall / height) if covering else min(wide / width, tall / height) * (look.size or 1.0)
     across, down = max(2, round(width * scale / 2) * 2), max(2, round(height * scale / 2) * 2)
@@ -440,7 +458,7 @@ def _look_filters(root: Path, size: tuple[int, int], look: Look, folder: Path) -
         parts.append(TURNS[look.turns])
     if look.flip:
         parts.append("hflip")
-    if look.short and look.ratio == "original":
+    if look.short and look.ratio == "original" and not look.area:
         wide, tall = layout(*size, look)[:2]
         parts.append(f"scale={wide}:{tall}:flags=lanczos,setsar=1")
     if framed(look):
@@ -634,7 +652,7 @@ def steady_copies(root: Path, sources, look: Look, pieces, folder: Path, report=
 
 
 def cut(root: Path, path: Path, pieces, report=lambda text: None, progress=None, look: Look = Look(),
-        ending: str = "_cortado", cleaned=None, offset: float = 0.0,
+        name: str = "", cleaned=None, offset: float = 0.0,
         whole: float | None = None, events=None) -> Path:
     """``offset`` e ``whole``: onde este arquivo começa no vídeo inteiro, para texto e música seguirem nas partes.
 
@@ -765,7 +783,7 @@ def cut(root: Path, path: Path, pieces, report=lambda text: None, progress=None,
                 labels = labels.replace(f"[v{index}]", f"[mixed{index}]")
                 number += 1
 
-        picture = _look_filters(root, size, replace(look, ratio="original", turns=0, flip=False, short=0) if multi else look,
+        picture = _look_filters(root, size, replace(look, ratio="original", area=(), turns=0, flip=False, short=0) if multi else look,
                                 folder)
         noise = []
         if look.volume != 100:
@@ -888,7 +906,7 @@ def cut(root: Path, path: Path, pieces, report=lambda text: None, progress=None,
         if abs(_facts(root, made)["seconds"] - seconds) > 0.15:
             raise CutError("O corte saiu com a duração errada e foi descartado. O original está intacto.")
 
-    return _save(root, path, ending, build)
+    return _save(root, name, build)
 
 
 def _last_frame(root: Path, path: Path, chain: str, moment: float, target: Path, folder: Path) -> None:
@@ -980,14 +998,14 @@ def split_parts(root: Path, path: Path, pieces, limit: float, speed: float = 1.0
 
 def cut_parts(root: Path, path: Path, pieces, limit: float, report=lambda text: None, progress=None,
               look: Look = Look()) -> list[tuple[Path, list]]:
-    """Salva ``…_parte1.mp4``, ``_parte2``… sem sobrescrever; devolve (arquivo, pedaços) de cada parte."""
+    """Salva ``… parte 1.mp4``, ``… parte 2``… sem sobrescrever; devolve (arquivo, pedaços) de cada parte."""
     root, path = Path(root).resolve(), Path(path).resolve()
     report("Dividindo em partes…")
     parts = split_parts(root, path, pieces, limit, look=look)
     sources = sources_of(root, path, look.more)
     scratch = root / "Temp"
     scratch.mkdir(exist_ok=True)
-    made = []
+    made, stem = [], reels_names.next_stem(reels_places.videos(root, "Cortados"), "Vídeo")
     with tempfile.TemporaryDirectory(prefix="corte_", dir=scratch) as work:
         cleaned = None
         if look.clean and any(source.facts["audio"] for source in sources):
@@ -1001,7 +1019,7 @@ def cut_parts(root: Path, path: Path, pieces, limit: float, report=lambda text: 
                 if progress:
                     progress(index + done / max(1, total), len(parts))
 
-            made.append((cut(root, path, part, progress=step, look=look, ending=f"_parte{index + 1}",
+            made.append((cut(root, path, part, progress=step, look=look, name=f"{stem} parte {index + 1}",
                              cleaned=cleaned, offset=sum(lengths[:index]), whole=sum(lengths), events=events), part))
     return made
 
@@ -1057,7 +1075,7 @@ def save_frame(root: Path, path: Path, position: float, look: Look = Look(), mom
     scratch = root / "Temp"
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="corte_", dir=scratch) as work:
-        done = replace(look, ratio="original", turns=0, flip=False) if len(sources) > 1 else look
+        done = replace(look, ratio="original", area=(), turns=0, flip=False) if len(sources) > 1 else look
         zoomed = bool(look.zoom) and any(seg.zoom and seg.source == index and seg.start <= position < seg.end
                                          for seg in plan_of(sources, [(0.0, _whole_length(sources))], look))
         chain = ",".join([_source_chain(root, sources, index, look, Path(work), zoomed),
@@ -1083,12 +1101,10 @@ def save_frame(root: Path, path: Path, position: float, look: Look = Look(), mom
             image = layers.over(image, spoken, look.caption_style)
         image.save(picture, "JPEG", quality=95, subsampling=0)
     folder = reels_places.photos(root, "Fotos")
-    number = 1
     try:
         folder.mkdir(exist_ok=True)
         while True:
-            target = folder / f"{path.stem[:120]}_foto{'' if number == 1 else f' {number}'}.jpg"
-            number += 1
+            target = folder / f"{reels_names.next_stem(folder, 'Foto')}.jpg"
             try:
                 with target.open("xb") as output:
                     output.write(picture.getvalue())
@@ -1246,7 +1262,7 @@ def check_saved(root: Path, path: Path, saved: Path, pieces, look: Look = Look()
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="corte_", dir=scratch) as work:
         work = Path(work)
-        done = replace(look, ratio="original", turns=0, flip=False, short=0) if multi else look
+        done = replace(look, ratio="original", area=(), turns=0, flip=False, short=0) if multi else look
 
         def chain_of(seg):
             return ",".join([_source_chain(root, sources, seg.source, look, work, seg.zoom),

@@ -56,12 +56,11 @@ REFERENCE_LINK_HINT = ("Instagram, TikTok, YouTube, Facebook, Pinterest ou X. Ao
 EXPORT_QUALITIES = {"1080p": "Full HD", "4k": "4K"}
 # aba: (nome, nome curto para janela estreita, ícone)
 TABS = {"home": ("Início", "Início", "home"), "reference": ("Criar roteiro", "Roteiro", "script"),
-        "edit": ("Editar meus vídeos", "Editar vídeos", "video"), "gallery": ("Meus Reels", "Meus Reels", "library"),
+        "edit": ("Criar um Reel", "Criar Reel", "video"), "gallery": ("Meus Reels", "Meus Reels", "library"),
         "ideas": ("Buscar ideias", "Ideias", "idea"), "photo": ("Editar foto", "Foto", "photo"),
         "cut": ("Cortar vídeo", "Cortar", "cut"), "settings": ("Configurações", "Ajustes", "settings")}
 TRANSITION_CHOICES = {"Automática": "auto", "Seca": "seca", "Suave": "suave", "Escurecer": "escurecer",
                       "Clarear": "clarear", "Deslizar": "deslizar", "Zoom": "zoom"}
-CAMERA_FILENAME = re.compile(r"^(?:(?:IMG|VID|DSC|DSCF|PXL|MVI|MVIMG)[ _-]*\d|SaveClip[._-]|SnapSave[._-])", re.I)
 MUSIC_LEVELS = {
     "suave": ("Suave", 12, 45),
     "equilibrada": ("Equilibrada", 18, 75),
@@ -129,17 +128,9 @@ def pending_config(root: Path, name: str) -> Path:
     return root / "Projetos" / f"{name}.json"
 
 
-def automatic_project_name(root: Path, source: Path) -> str:
-    stem = source.stem.strip()
-    if not any(char.isalpha() for char in stem) or CAMERA_FILENAME.match(stem):
-        stem = ""
-    try:
-        base = project_name(stem[:70])
-    except ValueError:
-        base = datetime.now().strftime("Reel %Y-%m-%d %H-%M")
+def automatic_project_name(root: Path) -> str:
     for number in count(1):
-        suffix = "" if number == 1 else f" - {number}"
-        candidate = base[:70 - len(suffix)].rstrip(". ") + suffix
+        candidate = f"Reels Studio - Reel {number}"
         occupied = (final_path(root, candidate), root / "Brutos" / candidate, pending_config(root, candidate))
         if not any(os.path.lexists(path) for path in occupied):
             return candidate
@@ -4264,8 +4255,7 @@ class Studio:
             return project_name(title)
         if self.staged is not None:
             return project_name(self.staged.name)
-        first_recording = next((part for part in self.parts if part not in self.visual_parts), self.parts[0])
-        return automatic_project_name(self.root, first_recording)
+        return automatic_project_name(self.root)
 
     def ask_start(self) -> None:
         """Pergunta como salvar antes de criar; se não der para começar, ``start`` explica por quê."""
@@ -4586,6 +4576,14 @@ def main() -> None:
     studio = Studio(window)
     if len(sys.argv) == 3 and sys.argv[1] == "--cortar":
         window.after(300, lambda: studio.cut_file(Path(sys.argv[2])))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--abrir" and Path(sys.argv[2]).is_file():
+        import reels_dropped
+        window.after(300, lambda: reels_dropped.open_sent(studio, Path(sys.argv[2]).resolve()))
+    try:
+        import reels_open
+        reels_open.register(ROOT)
+    except OSError:  # o Windows não deixou: o resto do programa funciona igual
+        pass
     import reels_update
     studio.updates = reels_update.Updates(window, ROOT, studio.show_update, name="Reels Studio")
     window.mainloop()

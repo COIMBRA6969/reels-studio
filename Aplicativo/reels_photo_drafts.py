@@ -103,8 +103,10 @@ class Drafts:
             for old in folder.iterdir():
                 if old.name not in used and old.is_file():
                     old.unlink(missing_ok=True)
-            for old_code, *_rest in self.list()[KEEP:]:
-                self._drop(old_code)
+            found = self.list()
+            for ready in (False, True):  # as que faltam terminar e as já salvas não tomam o lugar umas das outras
+                for old_code, *_rest in [item for item in found if item[4] == ready][KEEP:]:
+                    self._drop(old_code)
 
     @staticmethod
     def _along(folder: Path, path: Path) -> str:
@@ -153,8 +155,8 @@ class Drafts:
                                   if part in names}
             return Path(data["foto"]), original, original_cut, state, bool(data["pronta"])
 
-    def list(self) -> list[tuple[str, str, float, Path]]:
-        """(código, nome da foto, quando, miniatura), da mais nova para a mais velha."""
+    def list(self) -> list[tuple[str, str, float, Path, bool]]:
+        """(código, nome da foto, quando, miniatura, já salva), da mais nova para a mais velha."""
         found = []
         try:
             folders = list(self.folder.iterdir())
@@ -163,8 +165,8 @@ class Drafts:
         for folder in folders:
             file = folder / "projeto.json"
             try:
-                name = Path(json.loads(file.read_text(encoding="utf-8"))["foto"]).name
-                found.append((folder.name, name, file.stat().st_mtime, folder / "mini.jpg"))
+                data = json.loads(file.read_text(encoding="utf-8"))
+                found.append((folder.name, Path(data["foto"]).name, file.stat().st_mtime, folder / "mini.jpg", bool(data.get("pronta"))))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         return sorted(found, key=lambda item: item[2], reverse=True)

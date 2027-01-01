@@ -25,13 +25,18 @@ import reels_cut_time as timing
 import reels_formats
 import reels_photo_edit
 import reels_preview
+from reels_modes import MENU, Modes
 import reels_stickers as stickers
 import reels_theme as theme
 
 NO_POST = "Escolha onde vai postar"
 FREE_POST = "Sem formato (tamanho original)"
-TABS = {"cortar": "Cortar", "formato": "Formato", "som": "Som", "texto": "Texto", "figuras": "Figuras",
-        "juntar": "Juntar", "efeitos": "Efeitos"}
+TABS = {"cortar": "Cortar", "formato": "Tamanho e cor", "som": "Som", "texto": "Textos", "figuras": "Figurinhas", "juntar": "Juntar",
+        "efeitos": "Efeitos"}
+TAB_TIPS = {"cortar": "Tirar as pausas, acelerar ou congelar um pedaço.", "formato": "Velocidade, tamanho, girar e filtro.",
+            "som": "Volume, música, sua voz e efeitos de som.", "texto": "Legenda automática e textos na tela.",
+            "figuras": "Figurinhas, logo, esconder algo e vídeo por cima.", "juntar": "Pôr outro vídeo no final.",
+            "efeitos": "Efeitos de imagem, zoom e fundo verde."}
 LOOKS = {"contorno": "Borda", "caixa": "Caixa", "simples": "Simples"}
 COLORS = ("#ffffff", "#111111", "#ffd43b", "#ff4d4d", "#ff7ac8", "#4dabf7", "#51cf66")
 MUSIC_TYPES = [("Música ou som", ("*.mp3", "*.m4a", "*.aac", "*.wav", "*.ogg", "*.opus", "*.flac", "*.wma", "*.mp4")),
@@ -43,7 +48,9 @@ def clock(seconds: float) -> str:
     return f"{int(minutes)}:{rest:04.1f}".replace(".", ",")
 
 
-class Tools:
+class Tools(Modes):
+    first_tab = "cortar"
+
     # -- montagem ------------------------------------------------------------
     def draw_adjustments(self, box: tk.Frame) -> None:
         studio, px = self.studio, self.studio.px
@@ -77,9 +84,14 @@ class Tools:
         self.post_note.pack(fill="x", pady=(px(3), 0))
         self.draw_framing(where)
 
-        self.tab = tk.StringVar(master=box, value="cortar")
-        tabs = self.choices(self.adjust_top, self.tab, [(name, key) for key, name in TABS.items()], self.show_tab, 4, always=True)
-        for column in range(4):  # cada nome ocupa o que precisa, sem cortar letra
+        self.tab = tk.StringVar(master=box, value=MENU if self.easy else self.first_tab)
+        self.tab_row = tk.Frame(self.adjust_top, bg=theme.BG)
+        self.tab_row.pack(fill="x")
+        self.draw_back(self.tab_row)
+        tabs = self.tab_grid = self.choices(self.tab_row, self.tab, [(name, key) for key, name in TABS.items()], self.show_tab, 3, always=True)
+        for made, tip in zip(tabs.winfo_children(), TAB_TIPS.values()):
+            theme.tooltip(made, tip)
+        for column in range(3):  # cada nome ocupa o que precisa, sem cortar letra
             tabs.grid_columnconfigure(column, uniform="", weight=1)
         self.late = tk.Frame(box, bg=theme.BG)  # só aparece quando o vídeo passa do tempo da rede
         self.late_text = tk.StringVar(master=box)
@@ -87,7 +99,19 @@ class Tools:
         self.parts_button = self.press(self.late, "", self.save_parts, pady=(px(4), 0))
         self.tab_box = tk.Frame(box, bg=theme.BG)
         self.tab_box.pack(fill="x")
-        self.tabs = {key: tk.Frame(self.tab_box, bg=theme.BG) for key in TABS}
+        self.tabs = {key: tk.Frame(self.tab_box, bg=theme.BG) for key in (MENU, *TABS)}
+        self.draw_menu(self.tabs[MENU], "O que você quer fazer?", (
+            ("Tirar as pausas da fala", "Corta sozinho as partes em que ninguém fala.", "cortar", self.cut_pauses),
+            ("Salvar só uma parte da tela", "Desenhe um quadrado no vídeo. Só aquele canto é salvo.", "cortar", lambda: self.area or self.choose_area()),
+            ("Escrever a legenda", "Escreve na tela o que é falado.", "texto", self.write_captions),
+            ("Pôr música", "Escolha uma música para o fundo.", "som", self.pick_music),
+            ("Escrever no vídeo", "Ponha um texto e arraste para o lugar.", "texto", self.add_text),
+            ("Pôr figurinha ou logo", "Setas, emojis ou uma imagem sua.", "figuras", None),
+            ("Filtro, velocidade e girar", "Mude a cor, acelere ou gire o vídeo.", "formato", None),
+            ("Juntar outro vídeo", "O outro vídeo entra no final deste.", "juntar", self.pick_more),
+            ("Efeitos", "Zoom nas falas e efeitos de imagem.", "efeitos", None),
+            ("Salvar foto deste momento", "Guarda como foto o que está na tela.", "", self.save_photo)),
+            "Para cortar, use os botões embaixo do vídeo.", lambda parent, text, action, style: self.press(parent, text, action, style=style))
         self.draw_cut_tab(self.tabs["cortar"])
         self.draw_format_tab(self.tabs["formato"])
         self.draw_sound_tab(self.tabs["som"])
@@ -96,7 +120,8 @@ class Tools:
         self.draw_join_tab(self.tabs["juntar"])
         self.draw_effects_tab(self.tabs["efeitos"])
         self.press(box, "Voltar às gravações", self.leave, style="Bg.Ghost.TButton", pady=(px(10), 0))
-        self.tabs["cortar"].pack(fill="x")
+        self.apply_mode()
+        self.show_tab()
 
     def keep(self, widget, **pack):
         widget.pack(**{"fill": "x", "padx": (0, self.studio.px(4)), **pack})
@@ -138,12 +163,14 @@ class Tools:
 
     def draw_cut_tab(self, tab) -> None:
         px = self.studio.px
+        self.area_button = self.press(tab, "Escolher só uma parte da tela", self.choose_area, pady=(px(8), 0))
+        theme.tooltip(self.area_button, "Desenhe um quadrado em cima do vídeo. Só aquele canto é salvo.")
         self.heading(tab, "Tirar pausas da fala")
         self.strength = tk.StringVar(master=tab, value="Médio")
         self.choices(tab, self.strength, [(name, name) for name in extra.PAUSES], lambda: None)
         self.press(tab, "Tirar pausas", self.cut_pauses, pady=(px(4), 0))
         self.hint(tab, "Para trazer uma pausa de volta, clique no pedaço removido na barra e em Trazer de volta.")
-        self.draw_cut_extras(tab)
+        self.draw_cut_extras(self.only_expert(tab))
         self.press(tab, "Salvar foto deste momento", self.save_photo, pady=(px(12), 0))
 
     def draw_format_tab(self, tab) -> None:
@@ -157,7 +184,7 @@ class Tools:
         turn = self.keep(tk.Frame(tab, bg=theme.BG), pady=(px(8), 0))
         turn_button = self.studio.button(turn, "Girar", self.rotate, style="Bg.TButton")
         turn_button.pack(side="left")
-        mirror = ttk.Checkbutton(turn, text="Espelhar", variable=self.flip_var, command=self.change,
+        mirror = ttk.Checkbutton(turn, text="Espelhar", variable=self.flip_var, command=self.mirror,
                                  style="Bg.TCheckbutton")
         mirror.pack(side="left", padx=(px(12), 0))
         self.controls.extend((turn_button, mirror))
@@ -166,8 +193,9 @@ class Tools:
                                                            values=list(reels_photo_edit.FILTERS)))
         combo.configure(postcommand=self.fresh_filters)  # os filtros da pessoa mudam com o programa aberto
         combo.bind("<<ComboboxSelected>>", lambda _event: (combo.selection_clear(), self.change()))
-        self.press(tab, "Copiar estilo de uma foto", self.pick_style, pady=(px(6), 0))
-        self.press(tab, "Usar a foto do link copiado", self.link_style, pady=(px(4), 0))
+        more = self.only_expert(tab)
+        self.press(more, "Copiar estilo de uma foto", self.pick_style, pady=(px(6), 0))
+        self.press(more, "Usar a foto do link copiado", self.link_style, pady=(px(4), 0))
         self.check(tab, "Começo e fim suaves", self.fade_var)
         self.press(tab, "Voltar ao original", self.original, pady=(px(10), 0))
         self.hint(tab, "Velocidade e começo suave só aparecem no vídeo salvo.")
@@ -314,11 +342,12 @@ class Tools:
         self.hint(tab, "Arraste o texto em cima do vídeo para mudar de lugar. Emoji também vale.")
 
     def show_tab(self) -> None:
+        self.show_tabs(self.tab_grid, fill="x", padx=(0, self.studio.px(4)))
         for frame in self.tabs.values():
             frame.pack_forget()
         self.tabs[self.tab.get()].pack(fill="x")
         self.adjust_pane.canvas.yview_moveto(0)
-        if self.player is not None:
+        if getattr(self, "player", None) is not None:
             self.player.redraw()
 
     # -- formato -------------------------------------------------------------
@@ -331,7 +360,7 @@ class Tools:
 
     def choose_ratio(self) -> None:
         """Formato novo: preenche, ou mostra a cena inteira quando mais da metade dela sumiria."""
-        ratio = self.ratio_var.get()
+        ratio, self.area = self.ratio_var.get(), ()
         self.frame_size, self.frame_pan = 0.0, (0.5, 0.5)
         if ratio != "original" and self.sources:
             width, height = self.sources[0].size[::-1] if self.turns % 2 else self.sources[0].size
@@ -352,8 +381,13 @@ class Tools:
         self.ratio_var.set(title)
         self.choose_ratio()
 
+    def mirror(self) -> None:
+        if self.area:  # o canto escolhido continua o mesmo
+            self.area = (1 - self.area[0] - self.area[2], *self.area[1:])
+        self.change()
+
     def rotate(self) -> None:
-        self.turns = (self.turns + 1) % 4
+        self.turns, self.area = (self.turns + 1) % 4, ()
         self.change()
 
     def change(self) -> None:
@@ -368,7 +402,7 @@ class Tools:
                            "O vídeo sai já no tamanho certo da rede.")
         if self.filter_var.get() not in reels_photo_edit.FILTERS:  # filtro que foi apagado
             self.filter_var.set("Original")
-        look = reels_cut.Look(speed=float(self.speed_var.get()), ratio=ratio, **self.framing_fields(ratio),
+        look = reels_cut.Look(speed=float(self.speed_var.get()), ratio=ratio, area=self.area if ratio == "original" else (), **self.framing_fields(ratio),
                               turns=self.turns, flip=self.flip_var.get(), volume=volume, filter=self.filter_var.get(),
                               fade=self.fade_var.get(), clean=self.clean_var.get(), texts=tuple(self.texts),
                               music=self.music, voice=self.voice, more=tuple(str(p) for p in self.paths[1:]),
@@ -385,8 +419,70 @@ class Tools:
         self.player.redraw()
         self.sync()
 
+    # -- só um canto do vídeo --------------------------------------------------
+    def choose_area(self) -> None:
+        """Escolher a área; com uma já escolhida, volta ao vídeo inteiro; no meio da escolha, cancela."""
+        if not self.ready():
+            return
+        if self.choosing_area or self.area:
+            area = self.area_before if self.choosing_area else ()
+            self.stop_area()
+            if not self.look.area == area:
+                self.remember()
+            self.area = area
+            self.change()
+            self.sync()
+            return
+        self.player._pause()
+        self.compare(False)
+        self.closer(0)
+        self.area_before, self.choosing_area, self.area_start = self.area, True, None
+        if self.ratio_var.get() != "original":
+            self.ratio_var.set("original")
+            self.change()
+        self.status.set("Arraste o mouse em cima do vídeo para marcar a parte que fica.")
+        self.sync()
+
+    def stop_area(self) -> None:
+        self.choosing_area, self.area_start = False, None
+        if getattr(self, "player", None) is not None:
+            self.player.canvas.delete("area")
+
+    def pull_area(self, event, press: bool) -> None:
+        wide, high = self.player.shown_size or (1, 1)
+        spot = min(max(0, event.x), wide), min(max(0, event.y), high)
+        if press or self.area_start is None:
+            self.area_start = spot
+        self.area_end = spot
+        canvas, (a, b), (c, d) = self.player.canvas, self.area_start, spot
+        left, top, right, bottom = min(a, c), min(b, d), max(a, c), max(b, d)
+        canvas.delete("area")
+        for box in ((0, 0, wide, top), (0, bottom, wide, high), (0, top, left, bottom), (right, top, wide, bottom)):
+            canvas.create_rectangle(*box, fill="black", stipple="gray50", outline="", tags="area")
+        canvas.create_rectangle(left, top, right, bottom, outline="white", width=2, tags="area")
+        size = self.sources[0].size[::-1] if self.turns % 2 else self.sources[0].size
+        self.status.set(f"Vai ficar com {round((right - left) / wide * size[0])} × {round((bottom - top) / high * size[1])}. Solte para confirmar.")
+
+    def drop_area(self, _event=None) -> None:
+        if not self.choosing_area or self.area_start is None:
+            return
+        (wide, high), (a, b), (c, d) = self.player.shown_size, self.area_start, self.area_end
+        area = tuple(round(value, 4) for value in (min(a, c) / wide, min(b, d) / high, abs(a - c) / wide, abs(b - d) / high))
+        if area[2] < .05 or area[3] < .05:
+            self.area_start = None
+            self.player.canvas.delete("area")
+            self.status.set("Ficou pequeno demais. Arraste o mouse para marcar uma parte maior.")
+            return
+        self.stop_area()
+        self.remember()
+        self.area = area[0], area[1], min(area[2], 1 - area[0]), min(area[3], 1 - area[1])
+        self.change()
+        self.status.set("Só esta parte vai ser salva. Para voltar, clique em Mostrar o vídeo inteiro.")
+        self.sync()
+
     def set_controls(self) -> None:
-        self.turns = 0
+        self.turns, self.area = 0, ()
+        self.stop_area()
         self.speed_var.set("1.0")
         self.ratio_var.set("original")
         self.post_var.set(NO_POST)
@@ -405,7 +501,7 @@ class Tools:
         self.forget_voice()
         self.pause_base = self.pause_applied = None
         self.strength.set("Médio")
-        self.tab.set("cortar")
+        self.tab.set(MENU if self.easy else "cortar")
         self.music_volume.set(40)
         self.voice_volume.set(100)
         self.duck_var.set(True)
@@ -860,6 +956,7 @@ class Tools:
         for widget in self.controls:
             widget.state(["!disabled" if ready else "disabled"])
         self.writing.configure(state="normal" if ready else "disabled")
+        self.area_button.configure(text="Cancelar" if self.choosing_area else "Mostrar o vídeo inteiro" if self.area else "Escolher só uma parte da tela")
         self.show_framing()
         if len(self.texts) >= extra.MAX_TEXTS:
             self.add_text_button.state(["disabled"])

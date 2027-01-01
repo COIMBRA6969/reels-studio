@@ -366,7 +366,7 @@ static class Tarefas
         {
             chave.SetValue("Foco", foco ? 1 : 0, RegistryValueKind.DWord);
             chave.SetValue("DisplayName", "Reels Studio");
-            chave.SetValue("DisplayVersion", "1.3");
+            chave.SetValue("DisplayVersion", "1.4");
             chave.SetValue("DisplayIcon", exe);
             chave.SetValue("InstallLocation", pasta);
             chave.SetValue("UninstallString", "\"" + exe + "\" /desinstalar");

@@ -182,7 +182,7 @@ class More:
             return
         self.show_captions()
         if self.unheard():
-            self.status.set("Esse pedaço ainda não tem legenda. Na aba Texto, clique em “Escrever o que falta”.")
+            self.status.set("Esse pedaço ainda não tem legenda. Em Textos, clique em “Escrever o que falta”.")
 
     def drop_captions(self) -> None:
         if self.ready() and messagebox.askyesno("Legenda", "Apagar a legenda inteira?", parent=self.window):
@@ -514,6 +514,9 @@ class More:
         """Arrastar em cima do vídeo: figurinha, legenda ou texto; no vazio, a vista ou o enquadramento."""
         if not self.ready():
             return
+        if self.choosing_area:
+            self.pull_area(event, press)
+            return
         width, height = self.player.shown_size or (1, 1)
         u, v = self.seen_point(event.x, event.y)
         x, y = min(.98, max(.02, u)), min(.98, max(.02, v))
@@ -739,7 +742,7 @@ class More:
 
     # -- voltar os ajustes para a tela ----------------------------------------
     def apply_look(self, look: reels_cut.Look) -> None:
-        self.turns = look.turns
+        self.turns, self.area = look.turns, tuple(look.area)
         self.speed_var.set(str(look.speed))
         self.ratio_var.set(look.ratio)
         if look.ratio in self.post_box.cget("values"):
@@ -783,7 +786,7 @@ class More:
         self.draw_texts()
         self.draw_stickers()
         self.show_captions()
-        self.tab.set(state.get("tab", "cortar"))
+        self.tab.set(state.get("tab", "menu" if self.easy else "cortar"))
         self.show_tab()
         self.look = reels_cut.Look()
         self.change()
@@ -830,12 +833,16 @@ class More:
         return True
 
     def finish_draft(self) -> None:
-        """O vídeo foi salvo com sucesso: o rascunho acabou."""
+        """O vídeo foi salvo com sucesso: sai do "Continuar" e vai para "Já salvas"."""
+        self.flush_draft()
         if self.draft_timer is not None:
             self.window.after_cancel(self.draft_timer)
             self.draft_timer = None
-        draft.delete(self.draft_path or draft.path_for(self.studio.root, self.originals[0]))
-        self.draft_path, self.kept_state = None, self.snapshot()
+        try:
+            draft.finish(self.draft_path or draft.path_for(self.studio.root, self.originals[0]))
+        except OSError:  # continua em "Continuar de onde parei"
+            pass
+        self.kept_state = self.snapshot()
 
     def draw_drafts(self, parent) -> None:
         px = self.studio.px

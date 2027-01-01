@@ -268,7 +268,7 @@ class Overlays:
         # Do ponto para trás também, até o começo dele: antes dali não pode ficar parado no lugar errado.
         early = max(source.offset, first - 120, timing.moment_of(segs, item.start, rate))
         if self.look.turns or self.look.flip:
-            self.fail("Para seguir, tire o Girar e o Espelhar (aba Formato), siga e depois ponha de volta.")
+            self.fail("Para seguir, tire o Girar e o Espelhar (em Tamanho e cor), siga e depois ponha de volta.")
             return
         look = replace(self.look, zoom=0)
         spot = None
@@ -352,7 +352,7 @@ class Overlays:
     def where(self):
         """Onde o alvo seguido está, para a prévia (mesma conta do vídeo salvo)."""
         key = (tuple(self.kept()), self.look.speed, self.look.speeds, self.look.holds, self.look.ratio, self.look.fit,
-               self.look.size, self.look.pan, self.look.turns, self.look.flip, self.look.zoom, self.look.zoom_points)
+               self.look.size, self.look.pan, self.look.area, self.look.turns, self.look.flip, self.look.zoom, self.look.zoom_points)
         if self.where_cache is None or self.where_cache[0] != key:
             self.where_cache = key, reels_cut.follow_where(self.sources, self.kept(), self.look)
         return self.where_cache[1]

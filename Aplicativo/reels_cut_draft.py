@@ -27,6 +27,7 @@ import reels_stickers as stickers
 
 VERSION = 1
 SHOWN = 5
+KEEP = 12  # vídeos já salvos que continuam guardados
 
 
 def folder(root: Path) -> Path:
@@ -49,7 +50,7 @@ def pack_look(look: reels_cut.Look) -> dict:
     data = {name: getattr(look, name) for name in ("speed", "ratio", "fit", "turns", "flip", "volume", "filter",
                                                    "fade", "clean", "join_fit", "transition", "zoom", "steady", "censor_sound", "censor_mask",
                                                    "voice_effect", "size")}
-    data["pan"] = list(look.pan)
+    data["pan"], data["area"] = list(look.pan), list(look.area)
     for name in ("heard", "speeds", "holds", "zoom_points", "zoom_centers"):
         data[name] = [list(item) if isinstance(item, tuple) else item for item in getattr(look, name)]
     data["insets"] = [asdict(item) for item in look.insets]
@@ -90,6 +91,7 @@ def unpack(data: dict) -> dict:
         result[name] = tuple(tuple(item) for item in data.get(name, []))
     result["censor"] = tuple(tuple(item) for item in data.get("censor", []))
     result["zoom_points"] = tuple(data.get("zoom_points", []))
+    result["area"] = tuple(data.get("area", ()))
     result["pan"] = tuple(data.get("pan", (0.5, 0.5)))
     result["chroma"] = fx.Chroma(**data["chroma"]) if data.get("chroma") else None
     result["effects"] = tuple(extra.Effect(**dict(item, path=Path(item["path"]))) for item in data.get("effects", []))
@@ -169,6 +171,18 @@ def same_video(target: Path, video: Path) -> None:
         os.replace(partial, target)
 
 
+def finish(target: Path) -> None:
+    """O vídeo foi salvo: sai do "Continuar", mas fica guardado para mexer de novo. Ficam os KEEP mais novos."""
+    data = load(target)
+    if data is None:
+        return
+    partial = Path(target).with_suffix(".tmp")
+    partial.write_text(json.dumps(dict(data, pronto=True, quando=time.time()), ensure_ascii=False), encoding="utf-8")
+    os.replace(partial, target)
+    for old, _data in newest(Path(target).parent.parent.parent, 10_000, done=True)[KEEP:]:
+        delete(old)
+
+
 def voice_of(target: Path) -> Path:
     return Path(target).with_suffix(".voz.wav")
 
@@ -203,7 +217,8 @@ def delete(target: Path) -> None:
             pass
 
 
-def newest(root: Path, amount: int = SHOWN) -> list[tuple[Path, dict]]:
+def newest(root: Path, amount: int = SHOWN, done: bool = False) -> list[tuple[Path, dict]]:
+    """``done``: os já salvos, em vez dos que faltam terminar."""
     try:
         found = sorted(folder(root).glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
     except OSError:
@@ -211,7 +226,7 @@ def newest(root: Path, amount: int = SHOWN) -> list[tuple[Path, dict]]:
     result = []
     for target in found:
         data = load(target)
-        if data:
+        if data and bool(data.get("pronto")) == done:
             result.append((target, data))
             if len(result) == amount:
                 break

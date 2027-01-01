@@ -340,7 +340,7 @@ def save(root: Path, video: Path, clips: list[Clip], words, options: dict, repor
         try:
             look = look_for(root, video, clip, words, options)
             clip.saved = reels_cut.cut(root, video, [(clip.start, clip.end)], progress=step, look=look,
-                                       ending=f" - {file_title(clip.title)}")
+                                       name=f"Reels Studio - {file_title(clip.title)}")
         except reels_cut.CutError:
             _check(cancel)
             raise
