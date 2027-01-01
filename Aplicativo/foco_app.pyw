@@ -30,6 +30,7 @@ import reels_keys
 import reels_places
 import reels_prefs
 import reels_theme as theme
+import reels_versao
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = Path(__file__).resolve().parent
@@ -61,6 +62,7 @@ PARTS = {"gravar": "Gravar", "teclas": "Teclas", "minutos": "Últimos minutos", 
 MINUTES = {15: "15 segundos", 30: "30 segundos", 60: "1 minuto", 120: "2 minutos", 180: "3 minutos", 300: "5 minutos", 600: "10 minutos",
            900: "15 minutos", 1200: "20 minutos", 1800: "30 minutos", 3600: "1 hora"}
 INKS = {"#ff3b3b": "Vermelho", "#ffd43b": "Amarelo", "#37b24d": "Verde", "#4dabf7": "Azul", "#ffffff": "Branco", "#111111": "Preto"}
+CLOSING = {"perguntar": "Perguntar", "bandeja": "Ficar perto do relógio", "sair": "Fechar completamente"}
 CLICK_SIZES = {"pequeno": "Pequeno", "medio": "Médio", "grande": "Grande"}
 POWERS = {"fraco": "Fraco", "medio": "Médio", "forte": "Forte"}
 DEFAULTS = {"tipo": "tela", "sistema": True, "mic": False, "mic_codigo": "padrao", "cursor": True, "cliques": True,
@@ -71,7 +73,7 @@ DEFAULTS = {"tipo": "tela", "sistema": True, "mic": False, "mic_codigo": "padrao
             "tamanho": "original", "salvar_como": "video", "salvar_qualidade": "boa", "salvar_tamanho": "original", "gif_tamanho": "medio",
             "pasta_videos": "", "pasta_fotos": "",  # vazia = Downloads
             "clique_cor": "#ff3b3b", "clique_tamanho": "medio", "zoom_forca": "medio", "moldura": True, "desenho_cor": "#ff3b3b",
-            "replay": False, "replay_tempo": 300, **{f"tecla_{name}": plain for name, (_number, _text, plain) in KEYS.items()}}
+            "replay": False, "replay_tempo": 300, "ao_fechar": "perguntar", **{f"tecla_{name}": plain for name, (_number, _text, plain) in KEYS.items()}}
 
 
 
@@ -109,12 +111,12 @@ def load_settings() -> dict:
                          ("texto_letra", LETTERS), ("texto_ritmo", range(60, 261)), ("tamanho", RECORD_SIZES),
                          ("salvar_como", FORMATS), ("salvar_qualidade", SAVE_QUALITIES), ("salvar_tamanho", SAVE_SIZES),
                          ("gif_tamanho", GIF_SIZES), ("clique_cor", INKS), ("clique_tamanho", CLICK_SIZES), ("zoom_forca", POWERS),
-                         ("desenho_cor", INKS), ("replay_tempo", MINUTES)):
+                         ("desenho_cor", INKS), ("replay_tempo", MINUTES), ("ao_fechar", CLOSING)):
         if values[key] not in allowed:
             values[key] = DEFAULTS[key] if key != "qualidade" else motor.best_quality()
     for name, (_number, _text, plain) in KEYS.items():
         key = values[f"tecla_{name}"]
-        if key and (not reels_keys.split(key) or reels_keys.everywhere(key)):
+        if key and (not reels_keys.split(key) or key == "Alt+F4"):
             values[f"tecla_{name}"] = plain
     box = values["area"]
     if not (isinstance(box, list) and len(box) == 4 and all(isinstance(part, int) for part in box)):
@@ -161,18 +163,17 @@ class Hotkeys(Thread):
 
     def __init__(self, events: queue.Queue, keys: dict):
         super().__init__(daemon=True)
-        self.events, self.map, self.identity, self.failed, self.ready = events, keys, 0, [], Event()
+        self.events, self.map, self.identity, self.ready, self.done = events, keys, 0, Event(), Event()
         self.start()
 
     def run(self) -> None:
         self.identity = motor.kernel32.GetCurrentThreadId()
         user32.PeekMessageW(ctypes.byref(wintypes.MSG()), None, 0, 0, 0)  # cria a fila antes de alguém mandar parar
-        for number, key in self.map.items():
-            if key and not reels_keys.register(user32, number, key):
-                self.failed.append(key)
+        loose = {number: key for number, key in self.map.items()
+                 if key and not (reels_keys.exclusive(key) and reels_keys.register(user32, number, key))}
+        if loose:
+            Thread(target=self.watch, args=(loose,), daemon=True).start()
         self.ready.set()
-        if self.failed:
-            self.events.put(("atalho", 0))
         message = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
             if message.message == 0x0312:
@@ -180,7 +181,17 @@ class Hotkeys(Thread):
         for number in self.map:
             user32.UnregisterHotKey(None, number)
 
+    def watch(self, keys: dict) -> None:
+        """Tecla sozinha, botão do mouse ou combinação que outro programa já pegou: só olha, sem tirar a tecla de ninguém."""
+        before = set(keys)  # a que já estava apertada não conta
+        while not self.done.wait(0.01):
+            now = {number for number, key in keys.items() if reels_keys.active(key)}
+            for number in now - before:
+                self.events.put(("tecla", number))
+            before = now
+
     def stop(self) -> None:
+        self.done.set()
         self.ready.wait(1)
         if self.identity:
             user32.PostThreadMessageW(self.identity, 0x0012, 0, 0)
@@ -429,6 +440,9 @@ class Foco:
         self.last_part = "gravar"
         self.replay = self.note_box = None  # últimos minutos
         self.replay_wait, self.replay_error, self.replay_lock = 0.0, "", Lock()
+        self.updates = None  # só no programa aberto de verdade: ver main
+        self.tray, self.tray_failed, self.last_close = None, False, False
+        window.bind("<Unmap>", self.hidden, add="+")
         self.replay_starting = self.replay_saving = self.replay_clean = False
         window.withdraw()
         theme.set_mode(window, theme.load_preference(ROOT))
@@ -436,7 +450,7 @@ class Foco:
         self.tile_style()
         window.resizable(False, False)
         window.protocol("WM_DELETE_WINDOW", self.close)
-        window.bind("<Escape>", lambda _event: self.home() if self.showing in ("ajustes", "texto") else
+        window.bind("<Escape>", lambda _event: self.home() if self.showing in ("ajustes", "texto", "fechar") else
                     self.show_again() if self.showing in ("cortar", "outro") else None)
         # As dicas que abrem durante a gravação também ficam fora do vídeo.
         window.bind_class("Toplevel", "<Map>", lambda event: private(event.widget) if self.recorder is not None else None, add="+")
@@ -458,6 +472,7 @@ class Foco:
         """Coisas demoradas que não podem segurar a abertura."""
         self.events.put(("mics", motor.microphones()))
         self.events.put(("pendentes", motor.unfinished(ROOT)))
+        motor.direct(ROOT)
         motor.encoder(ROOT)
 
     # ---------- peças ----------
@@ -681,9 +696,6 @@ class Foco:
         self.kind_changed()
 
     def hint(self) -> str:
-        problem = self.key_problem()
-        if problem:
-            return problem.replace("Troque aqui.", "Troque em Ajustes, Teclas.")
         if self.values["replay"]:
             key = self.values["tecla_replay"]
             return "Guardando a tela o tempo todo. " + (f"Para salvar o que passou, aperte {key}." if key else "Para salvar o que passou, use o botão abaixo.")
@@ -911,14 +923,18 @@ class Foco:
     def adjust_keys(self, page) -> None:
         p = self.p
         card = self.box(page, "Funcionam com qualquer programa aberto")
-        self.key_text = tk.StringVar(value=self.key_problem() or "Clique na tecla e aperte a nova.")
+        self.key_text = tk.StringVar(value="Clique na tecla e aperte a nova. Vale qualquer uma, até os botões do mouse.")
         for name, (_number, text, _plain) in KEYS.items():
             row = tk.Frame(card, background=theme.CARD)
             row.pack(fill="x", pady=p(3))
             tk.Label(row, text=text, font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left", padx=(0, p(24)))
             reels_keys.KeyButton(row, self.values[f"tecla_{name}"], lambda key, name=name: self.set_key(name, key), self.key_text.set,
-                                 waiting=self.keys_wait, empty=True).pack(side="right")
+                                 waiting=self.keys_wait, note=self.key_note).pack(side="right")
+            off = ttk.Button(row, text="Tirar", style="Compact.TButton", command=lambda name=name: self.key_off(name))
+            off.pack(side="right", padx=p(6))
+            theme.tooltip(off, "Deixar sem tecla")
         self.small(card, variable=self.key_text)
+        self.key_text.trace_add("write", lambda *_: self.window.after_idle(lambda: self.showing == "ajustes" and self.settle()))
         ttk.Button(page, text="Voltar às teclas originais", style="Bg.TButton", command=self.keys_back).pack(anchor="w")
 
     def adjust_replay(self, page) -> None:
@@ -926,6 +942,7 @@ class Foco:
         self.small(card, "Aconteceu algo legal e você não estava gravando? Com isto ligado, é só apertar a tecla: o Foco salva o que acabou de passar.")
         self.switch(card, "Ligar", "replay", after=self.replay_switched)
         self.choose(card, "Quanto tempo salvar", "replay_tempo", MINUTES, after=self.replay_changed)
+        self.choose(card, "Ao fechar a janela", "ao_fechar", CLOSING)
         row = tk.Frame(card, background=theme.CARD)
         row.pack(fill="x", pady=self.p(3))
         tk.Label(row, text="Tecla para salvar", font=theme.BODY, background=theme.CARD, foreground=theme.TEXT).pack(side="left")
@@ -955,6 +972,10 @@ class Foco:
         card = self.box(page, "Aparência")
         self.values["destaque"] = reels_prefs.get(ROOT, "destaque")
         self.choose(card, "Cor dos botões", "destaque", theme.ACCENTS, "Vale aqui e no Reels Studio", self.accent_changed)
+        card = self.box(page, f"Versão {reels_versao.VERSION}")
+        self.version_text = tk.StringVar(master=self.window, value="O Foco avisa quando sair outra.")
+        ttk.Button(card, text="Procurar", style="Compact.TButton", command=self.search_update).pack(side="right")
+        self.small(card, variable=self.version_text)
         ttk.Button(page, text="Voltar tudo ao padrão", style="Bg.TButton", command=self.factory).pack(anchor="w")
 
     def accent_changed(self) -> None:
@@ -988,23 +1009,20 @@ class Foco:
         elif not self.keys.is_alive():
             self.start_keys()
 
-    def key_problem(self) -> str:
-        failed = self.keys.failed if self.keys else []
-        if not failed:
-            return ""
-        return (f"A tecla {failed[0]} já é usada" if len(failed) == 1 else f"As teclas {', '.join(failed)} já são usadas") + " por outro programa. Troque aqui."
+    def key_note(self, key: str) -> str:
+        return "" if reels_keys.exclusive(key) else "Ela vale em qualquer programa, até quando você estiver escrevendo ou jogando."
+
+    def key_off(self, name: str) -> None:
+        self.set_key(name, "")
+        self.start_keys()
+        self.adjust()
 
     def set_key(self, name: str, key: str) -> str:
         if key:
-            problem = reels_keys.everywhere(key)
+            problem = "Alt+F4 fecha os programas. Escolha outra." if key == "Alt+F4" else ""
             other = next((text for item, (_number, text, _plain) in KEYS.items() if item != name and self.values[f"tecla_{item}"] == key), None)
             if other:
                 problem = f"{key} já serve para “{other}”. Escolha outra."
-            elif not problem and self.keys is not None:
-                if reels_keys.register(user32, 99, key):  # só testa se está livre
-                    user32.UnregisterHotKey(None, 99)
-                else:
-                    problem = f"{key} já é usada por outro programa. Escolha outra."
             if problem:
                 return problem
         self.values[f"tecla_{name}"] = key
@@ -1050,6 +1068,8 @@ class Foco:
             if error and self.replay_error != error:
                 self.replay_error = error
                 self.say(error, error=True)
+                if self.window.state() != "normal":
+                    self.toast(error)
         wanted = self.values["replay"] and self.recorder is None and self.counter is None
         if not wanted:
             self.end_replay()
@@ -1280,6 +1300,7 @@ class Foco:
         for child in self.recover_place.winfo_children():
             child.destroy()
         self.recover_place.configure(height=1)
+        self.update_card()
         if not self.pending:
             return
         p = self.p
@@ -1292,6 +1313,32 @@ class Foco:
         row.pack(fill="x", pady=(p(8), 0))
         ttk.Button(row, text="Salvar o vídeo", style="Outline.TButton", command=self.recover).pack(side="left")
         ttk.Button(row, text="Apagar", style="Compact.TButton", command=self.forget).pack(side="left", padx=p(8))
+
+    def update_card(self) -> None:
+        if self.updates is None or self.updates.info is None:
+            return
+        p = self.p
+        card = theme.Card(self.recover_place, padx=14, pady=8)
+        card.pack(fill="x", pady=(0, p(8)))
+        text = tk.StringVar(master=self.window, value="Atualizar")
+        ttk.Button(card.body, textvariable=text, style="Outline.TButton", command=lambda: self.update_now(text)).pack(side="right")
+        tk.Label(card.body, text=f"Saiu a versão {self.updates.info['version']}", font=theme.BODY, background=theme.CARD,
+                 foreground=theme.TEXT).pack(side="left")
+
+    def update_now(self, text: tk.StringVar) -> None:
+        if self.recorder is None and self.counter is None and not self.busy and not self.replay_saving:
+            self.updates.start(text.set, self.quit)
+
+    def show_update(self, info: dict) -> None:
+        if self.showing == "inicio" and self.recorder is None:
+            self.show_pending()
+            self.settle()
+        if self.window.state() != "normal" and self.recorder is None:
+            self.toast(f"Saiu a versão {info['version']} do Foco. Abra ele para atualizar.")
+
+    def search_update(self) -> None:
+        if self.updates is not None:
+            self.updates.search(self.version_text.set)
 
     def recover(self) -> None:
         folder, _when = self.pending.pop()
@@ -1791,14 +1838,13 @@ class Foco:
             else:
                 self.bar.refresh()
         self.watch_replay()
+        self.watch_tray()
         self.listen(self.meter is not None and self.recorder is None and self.counter is None and self.window.state() == "normal")
         self.watch_camera(self.eye_view is not None and self.recorder is None and self.counter is None and self.window.state() == "normal")
         if self.meter is not None and self.ear is not None:
             self.meter.show(self.ear.level)
         if SIGNAL and motor.kernel32.WaitForSingleObject(ctypes.c_void_p(SIGNAL), 0) == 0 and self.recorder is None and not self.counter:
-            self.window.deiconify()  # abriram o Foco de novo: mostra esta janela
-            self.window.lift()
-            self.window.focus_force()
+            self.show_window()  # abriram o Foco de novo: mostra esta janela
         live = self.recorder is not None or self.ear is not None or self.eye is not None or self.busy
         self.timer = self.window.after(80 if live else 250, self.poll)
 
@@ -1835,10 +1881,15 @@ class Foco:
             self.replay_saving = False
             self.toast(value[0])
             self.say(value[0], error=value[1])
+        elif kind == "bandeja":
+            if value == "salvar":
+                self.save_replay()
+            elif value == "fechar":
+                self.window.after(1, self.quit)  # depois que esta rotina terminar
+            elif self.recorder is None and not self.counter:
+                self.show_window()
         elif kind == "foto_tecla":
             self.toast(value)
-        elif kind == "atalho":
-            self.say(self.hint(), error=True)
         elif kind == "mics":
             self.mics = value
             if not value and self.values["mic"]:
@@ -1887,11 +1938,83 @@ class Foco:
         if self.busy == "salvando":
             messagebox.showinfo("Foco", "Ainda estou salvando o vídeo. Espere terminar para fechar.", parent=self.window)
             return
-        if self.replay is not None and not messagebox.askyesno(
-                "Foco", "Fechar o Foco para de guardar os últimos minutos.\n\nFechar mesmo assim? Se escolher Não, ele só minimiza.", parent=self.window):
-            self.window.iconify()
+        if self.values["replay"] and self.recorder is None and self.counter is None and self.values["ao_fechar"] != "sair":
+            if self.values["ao_fechar"] == "bandeja" or self.showing == "fechar":
+                self.to_tray()
+            else:
+                self.ask_close()
+            return
+        self.quit()
+
+    def ask_close(self) -> None:
+        p, page = self.p, self.new_page("Fechar o Foco?", back=self.home)
+        self.showing = "fechar"
+        card = self.box(page)
+        self.small(card, "O Foco está guardando os últimos minutos. Se ele ficar perto do relógio, continua guardando escondido, e a tecla "
+                         "de salvar funciona normalmente.")
+        self.last_close = False
+        always = tk.BooleanVar(master=self.window, value=False)
+        always.trace_add("write", lambda *_: setattr(self, "last_close", always.get()))
+        self.always = always
+        ttk.Checkbutton(card, text="Fazer sempre assim, sem perguntar", variable=always).pack(anchor="w", pady=(p(4), 0))
+
+        def go(name: str) -> None:
+            if self.last_close:
+                self.values["ao_fechar"] = name
+                self.keep()
+            self.to_tray() if name == "bandeja" else self.quit()
+
+        ttk.Button(page, text="Deixar perto do relógio", style="Bg.Primary.TButton", command=lambda: go("bandeja")).pack(fill="x", pady=(0, p(8)))
+        ttk.Button(page, text="Fechar completamente", style="Bg.TButton", command=lambda: go("sair")).pack(fill="x")
+        self.settle()
+
+    # ---------- perto do relógio ----------
+    def watch_tray(self) -> None:
+        """O ícone existe enquanto os últimos minutos estiverem ligados."""
+        if not self.values["replay"]:
+            self.tray_failed = False
+            if self.tray is not None:
+                self.tray.close()
+                self.tray = None
+        elif self.tray is None and not self.tray_failed and self.keys is not None:
+            from foco_bandeja import Tray
+            self.tray = Tray(APP_DIR / "foco_escuro.ico", "Foco: guardando os últimos minutos",
+                             [("abrir", "Abrir o Foco"), ("salvar", "Salvar os últimos minutos"), ("fechar", "Fechar completamente")],
+                             lambda name: self.events.put(("bandeja", name)))
+            if not self.tray.shown:
+                self.tray.close()
+                self.tray, self.tray_failed = None, True
+
+    def to_tray(self) -> None:
+        if self.showing == "fechar":
+            self.home()
+        self.watch_tray()
+        if self.tray is None:
+            self.window.iconify()  # sem o ícone não haveria como voltar
+            return
+        self.window.withdraw()
+        key = self.values["tecla_replay"]
+        self.toast("O Foco continua guardando, perto do relógio." + (f" Para salvar, aperte {key}." if key else ""))
+
+    def hidden(self, event) -> None:
+        """Diminuiu a janela com os últimos minutos ligados: sai da barra e fica só perto do relógio."""
+        if event.widget is self.window and self.values["replay"] and self.tray is not None and self.recorder is None and self.counter is None:
+            self.window.after_idle(lambda: self.window.state() == "iconic" and self.to_tray())
+
+    def show_window(self) -> None:
+        self.window.deiconify()
+        self.window.lift()
+        self.window.focus_force()
+
+    def quit(self) -> None:
+        if self.busy == "salvando":
+            self.show_window()
+            self.close()
             return
         self.window.after_cancel(self.timer)
+        if self.tray is not None:
+            self.tray.close()
+            self.tray = None
         self.end_replay(wait=True)
         self.listen(False)
         if self.eye is not None:
@@ -1927,8 +2050,14 @@ def main() -> None:
     if not only_one():
         return
     window = tk.Tk()
-    Foco(window)
+    app = Foco(window)
+    import reels_update
+    app.updates = reels_update.Updates(window, ROOT, app.show_update, name="Foco")
     window.mainloop()
+    if app.updates.reopen:
+        motor.kernel32.CloseHandle(ctypes.c_void_p(SIGNAL))  # senão o novo acha que este ainda está aberto
+        exe = ROOT / "Foco.exe"
+        subprocess.Popen([str(exe)] if exe.is_file() else [sys.executable, str(Path(__file__).resolve())], cwd=str(ROOT))
 
 
 if __name__ == "__main__":

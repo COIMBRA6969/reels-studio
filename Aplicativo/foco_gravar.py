@@ -557,6 +557,7 @@ ENCODERS = {
     "libx264": (["-preset", "ultrafast", "-crf", "Q", "-threads", "4"], ["-preset", "veryfast", "-crf", "Q", "-threads", "6"]),
 }
 GRADE = {"leve": "23", "boa": "18", "maxima": "13"}
+RATES = {"leve": 0.10, "boa": 0.18, "maxima": 0.30}  # bits por ponto da imagem, para quem só aceita tamanho
 
 
 def _codec(name: str, stage: int, quality: str) -> list[str]:
@@ -566,6 +567,44 @@ def _codec(name: str, stage: int, quality: str) -> list[str]:
 _COLOUR = ["-pix_fmt", "yuv420p", "-bf", "0", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
            "-color_range", "tv"]
 _chosen: dict[str, str] = {}
+
+
+_direct: dict[str, str] = {}
+MATRICES = {"smpte170m": (0.299, 0.114), "bt709": (0.2126, 0.0722)}
+
+
+def _straight(rate: float) -> list[str]:
+    return ["-c:v", "h264_mf", "-hw_encoding", "1", "-rate_control", "cbr", "-b:v", str(max(2_000_000, round(rate))), "-pix_fmt", "d3d11", "-bf", "0"]
+
+
+def _signed(matrix: str) -> str:
+    """Escreve no vídeo o padrão de cor verdadeiro. Sem isto sai o da tela, e o preto fica cinza."""
+    return f"setparams=colorspace={matrix}:range=tv:color_primaries=bt709:color_trc=bt709"
+
+
+def direct(root: Path) -> str:
+    """Gravar inteiro dentro da placa (NVIDIA, AMD ou Intel), pelo Windows: a imagem nem passa pelo processador.
+
+    Devolve o padrão de cor que esta placa usa, medido numa imagem de teste, ou "" quando ela não faz isso.
+    """
+    key = str(root)
+    if key not in _direct:
+        _direct[key] = ""
+        red, green, blue = 208 / 255, 32 / 255, 32 / 255
+        try:
+            made = _call([_tool(root), "-v", "error", "-init_hw_device", "d3d11va=tela", "-filter_hw_device", "tela", "-f", "lavfi", "-i",
+                          "color=0xd02020:s=640x360:r=30:d=0.5", "-vf", "format=bgra,hwupload", *_straight(4_000_000), "-f", "matroska", "-"], timeout=15)
+            raw = subprocess.run([_tool(root), "-v", "error", "-i", "-", "-f", "rawvideo", "-"], input=made, capture_output=True,
+                                 timeout=15, creationflags=NO_WINDOW).stdout[-640 * 360 * 3 // 2:]
+            seen = raw[640 * 180 + 320], raw[640 * 360 + 320 * 90 + 160], raw[640 * 360 + 320 * 270 + 160]
+            for name, (kr, kb) in MATRICES.items():
+                light = kr * red + (1 - kr - kb) * green + kb * blue
+                right = 16 + 219 * light, 128 + 112 * (blue - light) / (1 - kb), 128 + 112 * (red - light) / (1 - kr)
+                if max(abs(a - b) for a, b in zip(seen, right)) < 4:
+                    _direct[key] = name
+        except (FocoError, subprocess.SubprocessError, OSError, IndexError):
+            pass
+    return _direct[key]
 
 
 def encoder(root: Path) -> str:
@@ -609,7 +648,8 @@ def _start(command, **options) -> subprocess.Popen:
 
 
 def capture_command(root: Path, source: Source, options: Options, target: Path, *, spare: bool = False,
-                    frames: int = 0) -> list[str]:
+                    plain: bool = False, frames: int = 0) -> list[str]:
+    """``plain``: sem gravar direto na placa. ``spare``: também sem ler a tela pela placa."""
     # As primeiras imagens anotam a hora do Windows e o próprio tempo no registro: é o que alinha o som.
     stamp = f"setpts='if(lt(N,{STAMPS}),PTS+0*print(RTCTIME,24)+0*print(T*1000000,24),PTS)'"
     colour = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" if not frames else "format=rgb24"
@@ -630,9 +670,13 @@ def capture_command(root: Path, source: Source, options: Options, target: Path, 
             command += ["-init_hw_device", f"d3d11va=tela:{card[0]}", "-filter_hw_device", "tela"]
             grab = (f"ddagrab=output_idx={card[1]}:framerate={options.fps}:draw_mouse={cursor}:offset_x={x - screen[0]}"
                     f":offset_y={y - screen[1]}:video_size={width}x{height},hwdownload,format=bgra")
-    if options.quality == "leve" and options.size != "1080" and not frames:
+    inside = not (spare or plain or frames or (source.kind != "janela" and card is None)) and width >= 256 and height >= 144 \
+        and max(width, height) <= 4096 and direct(root)
+    if inside:
+        grab, colour = grab.removesuffix(",hwdownload,format=bgra"), _signed(inside)
+    elif options.quality == "leve" and options.size != "1080" and not frames:
         wide, high = LIGHT if width >= height else LIGHT[::-1]
-        if width > wide or height > high:
+        if width * height > 1.3 * wide * high:  # diminuir só um pouco borra e ainda gasta mais
             colour = (f"scale={wide}:{high}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear"
                       ":out_color_matrix=bt709:out_range=tv,format=yuv420p")
     if source.kind == "janela" and not frames:  # as imagens da janela chegam no ritmo do monitor
@@ -640,9 +684,12 @@ def capture_command(root: Path, source: Source, options: Options, target: Path, 
     command += ["-filter_complex", f"{grab},{stamp},{colour}"]
     if frames:
         return [str(part) for part in [*command, "-frames:v", frames, "-update", "1", "-y", target]]
-    name = encoder(root)
+    if inside:
+        codec = [*_straight(width * height * options.fps * RATES[options.quality]), "-colorspace", inside, *_COLOUR[6:]]
+    else:
+        codec = [*_codec("libx264" if spare else encoder(root), 0, options.quality), *_COLOUR]
     # Imagem-chave a cada 2 s, para cortar rápido, e blocos de 0,25 s: numa queda só o último bloco se perde.
-    return [str(part) for part in [*command, *_codec(name, 0, options.quality), *_COLOUR, "-g", options.fps * 2,
+    return [str(part) for part in [*command, *codec, "-g", options.fps * 2,
                                    "-cluster_time_limit", 250, "-flush_packets", 1, "-f", "matroska", "-y", target]]
 
 
@@ -741,7 +788,7 @@ class Recorder:
         self.total = 0.0  # trechos já fechados
         self.process = self.mouse = self.camera = self.keys = self.notes = None
         self.camera_side = camera_side  # lado da imagem que a janela mostra
-        self.spare = False
+        self.spare = self.plain = False
         self.orders: queue.Queue[str] = queue.Queue()
         self.thread = Thread(target=self.run, daemon=True)
         self.thread.start()
@@ -872,7 +919,7 @@ class Recorder:
         return Mouse(path, self.source)
 
     def command(self, piece: dict) -> list[str]:
-        return capture_command(self.root, self.source, self.options, self.folder / piece["video"], spare=self.spare)
+        return capture_command(self.root, self.source, self.options, self.folder / piece["video"], spare=self.spare, plain=self.plain)
 
     def open(self) -> None:
         if self.source.hwnd:
@@ -922,6 +969,9 @@ class Recorder:
             self.process.kill()
             self.process.wait(5)
             (self.folder / "erro.txt").write_text("\n".join(log), encoding="utf-8")
+            if not self.plain and "h264_mf" in command:
+                self.plain = True  # a placa não deu conta: tenta de novo com o processador
+                continue
             tries -= 1
             if tries > 0:
                 continue
@@ -1046,7 +1096,7 @@ def _pieces(root: Path, folder: Path, data: dict) -> list[_Piece]:
         real = item.get("fim", 0) - item["inicio"]
         if 0 < real < seconds:  # o FFmpeg demora um instante para obedecer: sai o que passou do botão
             seconds = min(seconds, math.ceil(real * fps) / fps)
-        if real - seconds > 0.1:  # janela parada: a última imagem vale até a hora em que parou
+        if real - seconds > (1 if item.get("ao_vivo") else 0.1):  # janela parada: a última imagem vale até a hora em que parou
             seconds, smooth = real, False
         found.append(_Piece(video, seconds, item["inicio"], item["som"], folder / item["mouse"], size, smooth,
                             _camera(root, folder, item.get("camera"))))
@@ -1225,7 +1275,7 @@ def _render(root: Path, pieces: list[_Piece], options: Options, tail: list[str],
     drain = Thread(target=lambda: errors.append(writer.stderr.read()), daemon=True)
     drain.start()
     bulk, made, everything = width * height * 3 // 2, 0, max(1, sum(counts))
-    fit = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+    fit = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
            if any(piece.size != pieces[0].size for piece in pieces) else "")
     reader = None
     try:
@@ -1234,7 +1284,7 @@ def _render(root: Path, pieces: list[_Piece], options: Options, tail: list[str],
                 times, xs, ys, clicks = _mouse(piece)
                 views = camera(times, xs, ys, clicks, amount / fps, fps, options.zoom, options.zoom_power)
                 reader = _start([_tool(root), "-hide_banner", "-loglevel", "error", "-nostdin", "-i", piece.video, "-an", "-vf",
-                                 f"{fit}fps={fps}:start_time=0,tpad=stop_mode=clone:stop=-1", "-frames:v", max(1, amount),
+                                 f"{fit}scale=out_color_matrix=bt709:out_range=tv,fps={fps}:start_time=0,tpad=stop_mode=clone:stop=-1", "-frames:v", max(1, amount),
                                  "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=bulk)
                 waiting = deque()

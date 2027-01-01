@@ -16,12 +16,18 @@ O **Foco** é instalado junto e abre como um programa separado.
 - Grava a tela inteira, uma janela ou só uma área.
 - Grava o som do computador, o microfone e a câmera, se você quiser.
 - Salva os últimos minutos: deixe ligado, aperte a tecla e recupere o que acabou de passar, de 15 segundos a 1 hora.
+- Grava direto na placa de vídeo (NVIDIA, AMD ou Intel), quase sem pesar no processador.
+- Pode ficar só perto do relógio, guardando os últimos minutos.
 - As teclas, a cor do clique, o zoom e as pastas podem ser trocados.
 - A gravação pode ir direto para o Reels Studio, para cortar e pôr legenda.
 
 ## Como instalar
 Baixe `Instalar-Reels-Studio.exe` em **Releases** e abra. Ele instala tudo e abre o programa no final.
 Precisa de Windows 10 ou 11 de 64 bits e internet na primeira vez, para baixar a IA do roteiro (1,5 GB).
+
+## Atualização
+Os dois programas avisam quando sai versão nova e atualizam com um clique. Para isso, leem a página de versões deste projeto; nada do seu computador é enviado.
+Da 1.2 para trás, baixe o instalador e abra por cima: não precisa desinstalar.
 
 ## Pastas
 - `Aplicativo`: código do programa (Python e tkinter).

@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import reels_keys
 import reels_logo
+import reels_versao
 import reels_overlay
 import reels_places
 import reels_prefs
@@ -200,7 +201,7 @@ class SettingsPage:
         self.place_note = tk.StringVar(master=studio.window)
         studio.flow(grids["places"][0], variable=self.place_note, bg=theme.BG).pack(fill="x", pady=(px(10), 0))
 
-        self.key_note = tk.StringVar(master=studio.window, value="Clique na tecla e aperte a nova.")
+        self.key_note = tk.StringVar(master=studio.window, value="Clique na tecla e aperte a nova. Vale qualquer uma, até os botões do mouse.")
         self.key_cards = [self.card(grids["keys"][0], "Cortar vídeo", first=True), self.card(grids["keys"][1], "Editar foto", first=True)]
         self.key_boxes = [tk.Frame(card, bg=theme.CARD) for card in self.key_cards]
         for box in self.key_boxes:
@@ -264,6 +265,9 @@ class SettingsPage:
         row = self.row(card, "Detalhes da edição", "Registro técnico do último vídeo, para achar um erro.")
         studio.button(row, "Abrir", studio.details, style="Compact.TButton").pack(side="right")
         self.line(card)
+        row = self.row(card, f"Versão {reels_versao.VERSION}", "O app avisa sozinho quando sair outra.")
+        studio.button(row, "Procurar", self.search_update, style="Compact.TButton").pack(side="right")
+        self.line(card)
         row = self.row(card, "Voltar tudo ao padrão", "A logo e os vídeos ficam.")
         self.control(studio.button(row, "Voltar", self.factory_reset, style="Compact.TButton")).pack(side="right")
         self.show_section()
@@ -326,6 +330,11 @@ class SettingsPage:
             {key: next(code for code, label in options.items() if label == chosen.get())
              for key, (chosen, options) in self.fields.items()})
         self.changed()
+
+    def search_update(self) -> None:
+        if self.studio.updates is not None:
+            self.studio.updates.info = None  # mostra o cartão de novo, se ele foi fechado
+            self.studio.updates.search(lambda text: messagebox.showinfo("Atualização", text, parent=self.studio.window))
 
     def accent_changed(self) -> None:
         self.put("destaque", self.accent.get())

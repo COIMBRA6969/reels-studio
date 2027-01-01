@@ -5,6 +5,7 @@ import ctypes
 import json
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 
 import reels_prefs
 
@@ -13,7 +14,19 @@ NAMES = {0x20: "Espaço", 0x25: "Esquerda", 0x26: "Cima", 0x27: "Direita", 0x28:
          0x6A: "Num *", 0x6B: "Num +", 0x6D: "Num -", 0x6E: "Num ,", 0x6F: "Num /",
          **{0x60 + number: f"Num {number}" for number in range(10)}, **{0x6F + number: f"F{number}" for number in range(1, 25)},
          **{code: chr(code) for code in (*range(0x30, 0x3A), *range(0x41, 0x5B))}}
+NAMES |= {0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Esc", 0x14: "Caps Lock", 0x90: "Num Lock", 0x5D: "Menu", 0x5B: "Windows",
+          0x5C: "Windows direita", 0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt", 0xAD: "Mudo", 0xAE: "Volume menos", 0xAF: "Volume mais",
+          0xB0: "Próxima música", 0xB1: "Música anterior", 0xB2: "Parar música", 0xB3: "Tocar música"}
+# o botão esquerdo fica de fora: com ele, todo clique viraria atalho e não daria mais para usar o computador
+MOUSE = {0x02: "Mouse direito", 0x04: "Mouse do meio", 0x05: "Mouse lateral 1", 0x06: "Mouse lateral 2"}
+NAMES |= MOUSE
+user32 = ctypes.WinDLL("user32")
+for _code in range(0x07, 0xFF):  # o resto do teclado: ç, acentos e pontuação, com o nome que o teclado desta pessoa usa
+    if _code not in NAMES and not 0xA0 <= _code <= 0xA5:
+        _sign = chr(user32.MapVirtualKeyW(_code, 2) & 0xFFFF).upper() if 0xBA <= _code <= 0xE2 else ""
+        NAMES[_code] = _sign if len(_sign) == 1 and _sign.isprintable() and _sign not in " +" and _sign not in NAMES.values() else f"Tecla {_code}"
 CODES = {name: code for code, name in NAMES.items()}
+CODES |= {f"Tecla {code}": code for code in NAMES}  # vale mesmo se o teclado mudar
 SIGNS = {0x20: "space", 0x25: "Left", 0x26: "Up", 0x27: "Right", 0x28: "Down", 0x2D: "Insert", 0x2E: "Delete", 0x24: "Home", 0x23: "End",
          0x21: "Prior", 0x22: "Next", 0x13: "Pause", 0x91: "Scroll_Lock", 0x6A: "asterisk", 0x6B: "plus", 0x6D: "minus", 0x6E: "comma",
          0x6F: "slash"}
@@ -52,7 +65,7 @@ def of_event(event) -> str | None:
     """A combinação apertada, com o nome guardado. O Caps Lock não muda nada."""
     if event.keycode not in NAMES:
         return None
-    return joined([name for name, _key, bit, _sign in MODS if int(event.state) & bit], event.keycode)
+    return joined([name for name, key, bit, _sign in MODS if int(event.state) & bit and key != event.keycode], event.keycode)
 
 
 def chosen(root) -> dict:
@@ -92,7 +105,7 @@ def sequences(key: str) -> list[str]:
         return [f"<{start}Key-{chr(code).lower()}>", f"<{start}Key-{chr(code)}>"]
     if 0x30 <= code <= 0x39 or 0x60 <= code <= 0x69:
         return [f"<{start}Key-{NAMES[code][-1]}>"]
-    return [f"<{start}Key-{SIGNS.get(code) or NAMES[code]}>"] if code != 0x2C else []
+    return [f"<{start}Key-{SIGNS.get(code) or NAMES[code]}>"] if code in SIGNS or 0x70 <= code <= 0x87 else []
 
 
 class Keys:
@@ -100,7 +113,8 @@ class Keys:
 
     def __init__(self, window, root, page: str, actions: dict, guard):
         self.window, self.root, self.page, self.actions, self.guard = window, root, page, actions, guard
-        self.bound, self.map = set(), {}
+        self.bound, self.map, self.held, self.watching = set(), {}, set(MOUSE), False
+        window.bind("<KeyPress>", self.pressed, add="+")  # teclas sem nome próprio no tkinter
         self.refresh()
 
     def refresh(self) -> None:
@@ -115,6 +129,29 @@ class Keys:
                 if sequence not in self.bound:
                     self.window.bind(sequence, self.pressed, add="+")
                     self.bound.add(sequence)
+        if not self.watching and self.clicks():
+            self.watching = True
+            self.watch()
+
+    def clicks(self) -> set:
+        return {split(key)[1] for key in self.map} & set(MOUSE)
+
+    def watch(self) -> None:
+        """Botões do mouse, só quando algum foi escolhido e com o ponteiro em cima da janela."""
+        wanted = self.clicks()
+        if not wanted:
+            self.watching = False
+            return
+        down = {code for code in wanted if held(code)}
+        fresh, self.held = down - self.held, down
+        if fresh and self.window.focus_displayof() is not None:
+            under = self.window.winfo_containing(*self.window.winfo_pointerxy())
+            if under is not None and under.winfo_toplevel() is self.window.winfo_toplevel():
+                for code in fresh:
+                    name = self.map.get(joined(mods_now(), code))
+                    if name:
+                        self.guard(SimpleNamespace(widget=self.window), self.actions[name])
+        self.window.after(25, self.watch)
 
     def pressed(self, event):
         key = of_event(event)
@@ -128,14 +165,27 @@ class Keys:
         return next((key for key, name in self.map.items() if name == action and key == chosen(self.root)[self.page][action]), "")
 
 
-def everywhere(key: str) -> str:
-    """Por que esta combinação não serve com outros programas na frente. "" quando serve."""
+def held(code: int) -> bool:
+    return bool(user32.GetAsyncKeyState(code) & 0x8000)
+
+
+def mods_now() -> list[str]:
+    return [name for name, key, _bit, _sign in MODS if held(key)]
+
+
+def exclusive(key: str) -> bool:
+    """O Windows pode entregar esta só para o Foco. As outras (letra sozinha, mouse) continuam valendo também nos outros programas."""
     mods, code = split(key)
-    if key == "Alt+F4":
-        return "Alt+F4 fecha os programas. Escolha outra."
-    if code in ALONE or len(mods) >= 2 or mods == ("Alt",) and code not in (0x20, 0x25, 0x26, 0x27, 0x28):
-        return ""
-    return "Essa tecla atrapalharia os outros programas. Use F1 a F12, ou junte com Ctrl+Alt."
+    return code not in MOUSE and (code in ALONE or len(mods) >= 2 or mods == ("Alt",) and code not in (0x09, 0x1B, 0x20, 0x25, 0x26, 0x27, 0x28, 0x73))
+
+
+def active(key: str) -> bool:
+    """A tecla está apertada agora, seja qual for o programa na frente?"""
+    mods, code = split(key)
+    if not user32.GetAsyncKeyState(code) & 0x8001:  # o 1 pega um toque bem rápido
+        return False
+    now = [name for name in mods_now() if CODES[name] != code]
+    return now == list(mods) if mods else code in MOUSE or "Ctrl" not in now and "Alt" not in now  # em jogo, o Shift costuma estar apertado
 
 
 class KeyButton(ttk.Button):
@@ -144,10 +194,13 @@ class KeyButton(ttk.Button):
     ``use(tecla)`` devolve um aviso quando não serve, ou "". ``waiting(ligado)`` avisa que está esperando.
     """
 
-    def __init__(self, parent, key: str, use, tell, *, waiting=lambda on: None, empty: bool = False, style: str = "Compact.TButton"):
+    def __init__(self, parent, key: str, use, tell, *, waiting=lambda on: None, note=lambda key: "", style: str = "Compact.TButton"):
         super().__init__(parent, text=key or NONE, style=style, command=self.listen, width=17)
-        self.key, self.use, self.tell, self.waiting, self.empty, self.on = key, use, tell, waiting, empty, False
+        self.key, self.use, self.tell, self.waiting, self.note, self.on = key, use, tell, waiting, note, False
+        self.alone = None  # Ctrl, Alt ou Shift apertado sem outra tecla ainda
+        self.held = set(MOUSE)
         self.bind("<KeyPress>", self.pressed)
+        self.bind("<KeyRelease>", self.released)
         self.bind("<FocusOut>", lambda _event: self.finish())
         self.bind("<Destroy>", lambda _event: self.on and self.waiting(False))
 
@@ -159,7 +212,25 @@ class KeyButton(ttk.Button):
         self.configure(text="Aperte a tecla…")
         self.focus_set()
         self.waiting(True)
-        self.tell("Aperte a tecla nova. Esc desiste." + (" Backspace deixa sem tecla." if self.empty else ""))
+        self.tell("Aperte qualquer tecla ou botão do mouse. Para desistir, clique aqui de novo.")
+        self.alone, self.held = None, set(MOUSE)
+        self.mouse()
+
+    def mouse(self) -> None:
+        if not self.on or not self.winfo_exists():
+            return
+        down = {code for code in MOUSE if held(code)}
+        fresh, self.held = down - self.held, down
+        if fresh:
+            self.accept(joined(mods_now(), min(fresh)))
+        self.after(15, self.mouse)
+
+    def released(self, event):
+        if not self.on:
+            return None
+        if self.alone is not None and event.keycode == self.alone:
+            self.accept(joined([name for name in mods_now() if CODES[name] != self.alone], self.alone))
+        return "break"
 
     def finish(self) -> None:
         if self.on:
@@ -170,15 +241,10 @@ class KeyButton(ttk.Button):
     def pressed(self, event):
         if not self.on:
             return None
-        if event.keycode == 0x1B:
-            self.finish()
-            self.tell("")
+        if event.keycode in (0x10, 0x11, 0x12):  # pode vir outra junto; se soltar sem nenhuma, vale ela sozinha
+            self.alone = event.keycode
             return "break"
-        if event.keycode == 0x08 and self.empty:
-            self.accept("")
-            return "break"
-        if event.keycode in (0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5):  # ainda falta a tecla principal
-            return "break"
+        self.alone = None
         key = self.read(event)
         if key is None:
             self.tell("Essa tecla não dá para usar. Tente outra.")
@@ -198,7 +264,7 @@ class KeyButton(ttk.Button):
         self.key = key
         if self.winfo_exists():
             self.finish()
-        self.tell(f"Pronto: agora é {key}." if key else "Pronto: ficou sem tecla.")
+        self.tell(f"Pronto: agora é {key}. {self.note(key)}".strip() if key else "Pronto: ficou sem tecla.")
 
 
 def register(user32, number: int, key: str) -> bool:

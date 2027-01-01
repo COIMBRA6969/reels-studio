@@ -1789,6 +1789,7 @@ class Studio:
         self.result: Path | None = None
         self.events = Queue()
         self.busy = False
+        self.updates = self.update_box = None  # só no programa aberto de verdade: ver main
         self.history: list[str] = []
         self.project_title = tk.StringVar()
         self.reference_link = tk.StringVar()
@@ -4493,6 +4494,35 @@ class Studio:
         text.configure(state="disabled")
         text.yview_moveto(1.0 if scrolled_to_end else start)
 
+    def show_update(self, info: dict) -> None:
+        """Cartão no canto avisando da versão nova. Some em "Depois" e volta na próxima vez que abrir."""
+        if self.update_box is not None:
+            self.update_box.destroy()
+        px = self.px
+        self.update_box = theme.Card(self.window, padx=14, pady=12)
+        body = self.update_box.body
+        self.label(body, f"Saiu a versão {info['version']}", bold=True).pack(anchor="w")
+        self.label(body, "Não precisa desinstalar nada.", color=theme.MUTED).pack(anchor="w", pady=(px(2), px(8)))
+        row = tk.Frame(body, bg=theme.CARD)
+        row.pack(fill="x")
+        text = tk.StringVar(master=self.window, value="Atualizar")
+        self.button(row, "Depois", self.hide_update, style="Compact.TButton").pack(side="right")
+
+        def start() -> None:
+            if self.busy:
+                messagebox.showinfo("Atualização", "Espere a edição terminar para atualizar.", parent=self.window)
+            else:
+                self.updates.start(text.set, self.close)
+
+        ttk.Button(row, textvariable=text, style="Primary.TButton", command=start).pack(side="right", padx=(0, px(8)))
+        self.update_box.place(relx=1, rely=1, x=-px(16), y=-px(16), anchor="se")
+        self.update_box.lift()
+
+    def hide_update(self) -> None:
+        if self.update_box is not None and not self.updates.working:
+            self.update_box.destroy()
+            self.update_box = None
+
     def close(self) -> None:
         if self.busy:
             messagebox.showinfo("Edição em andamento", "Espere a edição terminar antes de fechar. Você pode minimizar a janela.",
@@ -4532,6 +4562,12 @@ class Studio:
         self.window.destroy()
 
 
+def reopen(name: str) -> None:
+    """Abre de novo depois de atualizar."""
+    exe = ROOT / name
+    subprocess.Popen([str(exe)] if exe.is_file() else [sys.executable, str(Path(__file__).resolve())], cwd=str(ROOT))
+
+
 def main() -> None:
     if sys.platform == "win32":
         import ctypes
@@ -4550,7 +4586,11 @@ def main() -> None:
     studio = Studio(window)
     if len(sys.argv) == 3 and sys.argv[1] == "--cortar":
         window.after(300, lambda: studio.cut_file(Path(sys.argv[2])))
+    import reels_update
+    studio.updates = reels_update.Updates(window, ROOT, studio.show_update, name="Reels Studio")
     window.mainloop()
+    if studio.updates.reopen:
+        reopen("Reels Studio.exe")
 
 
 if __name__ == "__main__":

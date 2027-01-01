@@ -96,7 +96,9 @@ class Replay(motor.Recorder):
 
     def __init__(self, root: Path, source: motor.Source, options: motor.Options, keep: float):
         self.keep, self.swept = keep, 0.0
-        quality = "leve" if motor.encoder(root) == "libx264" else options.quality  # sem placa que ajude, grava menor
+        quality = options.quality
+        if quality == "maxima" and not motor.direct(root) and motor.encoder(root) == "libx264":  # sem placa que ajude, o processador não pode sofrer
+            quality = motor.best_quality()
         super().__init__(root, source, replace(options, camera="", keys=False, zoom="nao", clicks=False, size="original", quality=quality))
 
     def new_sound(self, path: Path, device: str | None) -> motor.Sound:
@@ -107,7 +109,7 @@ class Replay(motor.Recorder):
 
     def command(self, piece: dict) -> list[str]:
         name = piece["video"][:3]
-        made = motor.capture_command(self.root, self.source, self.options, self.folder / piece["video"], spare=self.spare)
+        made = motor.capture_command(self.root, self.source, self.options, self.folder / piece["video"], spare=self.spare, plain=self.plain)
         spot = len(made) - made[::-1].index("-cluster_time_limit") - 1
         return [*made[:spot], "-f", "segment", "-segment_format", "matroska", "-segment_time", str(PIECE), "-segment_format_options",
                 "cluster_time_limit=250:flush_packets=1", "-segment_list", str(self.folder / f"{name}.csv"), "-segment_list_type", "csv",
@@ -193,7 +195,7 @@ class Replay(motor.Recorder):
                     first = ring.copy(first, folder / sound["arquivo"])
                     sounds[kind] = {"arquivo": sound["arquivo"], "inicio": sound["inicio"] + first / 4 / motor.RATE}
                 (folder / entry["mouse"]).write_text("", encoding="ascii")
-                pieces.append({"video": video.name, "som": sounds, "mouse": entry["mouse"], "inicio": start, "fim": end})
+                pieces.append({"video": video.name, "som": sounds, "mouse": entry["mouse"], "inicio": start, "fim": end, "ao_vivo": live})
             if not pieces:
                 raise motor.FocoError("Ainda não tem nada guardado. Espere um pouquinho e aperte de novo.")
             motor._save(folder, {"nome": name, "fonte": asdict(self.source), "ajustes": asdict(self.options), "trechos": pieces})
