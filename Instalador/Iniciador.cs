@@ -66,7 +66,7 @@ static class Iniciador
             // O mesmo Python com o nome e o ícone do programa, para o Gerenciador de Tarefas mostrar certo.
             string proprio = Path.Combine(raiz, @"Ferramentas\python\cpython-3.11", Nome + ".exe");
             bool temProprio = File.Exists(proprio);
-            ProcessStartInfo inicio = new ProcessStartInfo(temProprio ? proprio : python, "\"" + app + "\"");
+            ProcessStartInfo inicio = new ProcessStartInfo(temProprio ? proprio : python, "\"" + app + "\"" + (args.Length > 0 && args[0] == "--escondido" ? " --escondido" : ""));
             inicio.WorkingDirectory = raiz;
             inicio.UseShellExecute = false;
             foreach (string nome in new[] { "PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP" })
@@ -133,6 +133,11 @@ static class Iniciador
             }
         if (pastaTeste != null) return 0;
         Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\ReelsStudio", false);
+        using (RegistryKey chave = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+        {
+            string valor = chave == null ? null : chave.GetValue("Foco") as string;
+            if (valor != null && valor.StartsWith("\"" + raiz + "\\", StringComparison.OrdinalIgnoreCase)) chave.DeleteValue("Foco", false);
+        }
         MessageBox.Show("O Reels Studio foi removido.", Nome, MessageBoxButtons.OK, MessageBoxIcon.Information);
         return 0;
     }

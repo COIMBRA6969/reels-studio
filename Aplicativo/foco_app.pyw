@@ -21,6 +21,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import traceback
+import winreg
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -73,7 +74,7 @@ DEFAULTS = {"tipo": "tela", "sistema": True, "mic": False, "mic_codigo": "padrao
             "tamanho": "original", "salvar_como": "video", "salvar_qualidade": "boa", "salvar_tamanho": "original", "gif_tamanho": "medio",
             "pasta_videos": "", "pasta_fotos": "",  # vazia = Downloads
             "clique_cor": "#ff3b3b", "clique_tamanho": "medio", "zoom_forca": "medio", "moldura": True, "desenho_cor": "#ff3b3b",
-            "replay": False, "replay_tempo": 300, "ao_fechar": "perguntar", **{f"tecla_{name}": plain for name, (_number, _text, plain) in KEYS.items()}}
+            "replay": False, "replay_tempo": 300, "iniciar": False, "ao_fechar": "perguntar", **{f"tecla_{name}": plain for name, (_number, _text, plain) in KEYS.items()}}
 
 
 
@@ -89,6 +90,29 @@ def shortcut_icon() -> None:
     links = [folder / SHORTCUT for folder in (theme.desktop_folder(), programs) if folder and (folder / SHORTCUT).is_file()]
     if icon and links:
         Thread(target=lambda: [theme.update_shortcut_icon(icon, APP_DIR / "foco_app.pyw", link) for link in links], daemon=True).start()
+
+
+START_KEY, START_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "Foco"
+HIDDEN = "--escondido"  # aberto pelo Windows ao ligar: fica só perto do relógio
+
+
+def start_with_windows(on: bool) -> bool:
+    """Liga ou desliga a abertura junto com o Windows, só para esta pessoa. Nunca tira a de outra pasta."""
+    exe = ROOT / "Foco.exe"
+    command = f'"{exe}" {HIDDEN}' if exe.is_file() else f'"{sys.executable}" "{Path(__file__).resolve()}" {HIDDEN}'
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, START_KEY, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            try:
+                now = str(winreg.QueryValueEx(key, START_NAME)[0])
+            except OSError:
+                now = ""
+            if on and now != command:
+                winreg.SetValueEx(key, START_NAME, 0, winreg.REG_SZ, command)
+            elif not on and (now == command or f"{ROOT}\\".lower() in now.lower()):
+                winreg.DeleteValue(key, START_NAME)
+        return True
+    except OSError:
+        return False
 
 
 SHORTCUT = "Foco - Gravar tela.lnk"
@@ -423,7 +447,7 @@ class Meter(tk.Canvas):
 
 
 class Foco:
-    def __init__(self, window: tk.Tk, *, hotkeys: bool = True):
+    def __init__(self, window: tk.Tk, *, hotkeys: bool = True, hidden: bool = False):
         self.window = window
         self.values = load_settings()
         self.use_places()
@@ -460,7 +484,8 @@ class Foco:
         window.update_idletasks()
         left, top, width, height = theme.work_area(window)
         window.geometry(f"+{left + max(0, width - self.size[0]) // 2}+{top + max(0, height - self.size[1] - self.p(36)) // 2}")
-        window.deiconify()
+        if not hidden:
+            window.deiconify()
         window.update()
         self.settle()  # de novo com a janela aberta, quando os textos já sabem a largura
         theme.dark_title(window, redraw=True)
@@ -942,6 +967,8 @@ class Foco:
         self.small(card, "Aconteceu algo legal e você não estava gravando? Com isto ligado, é só apertar a tecla: o Foco salva o que acabou de passar.")
         self.switch(card, "Ligar", "replay", after=self.replay_switched)
         self.choose(card, "Quanto tempo salvar", "replay_tempo", MINUTES, after=self.replay_changed)
+        self.switch(card, "Abrir junto com o Windows", "iniciar", after=self.startup_changed,
+                    tip="O Foco já abre escondido, perto do relógio, guardando. Só vale com os últimos minutos ligados")
         self.choose(card, "Ao fechar a janela", "ao_fechar", CLOSING)
         row = tk.Frame(card, background=theme.CARD)
         row.pack(fill="x", pady=self.p(3))
@@ -992,6 +1019,7 @@ class Foco:
         self.accent_changed()
         self.start_keys()
         self.replay_changed()
+        self.startup_changed()
 
     # ---------- teclas ----------
     def start_keys(self) -> None:
@@ -1036,8 +1064,26 @@ class Foco:
         self.adjust()
 
     # ---------- salvar os últimos minutos ----------
+    def startup_changed(self) -> None:
+        if not start_with_windows(self.values["iniciar"] and self.values["replay"]) and self.values["iniciar"]:
+            self.values["iniciar"] = False
+            self.keep()
+            messagebox.showinfo("Foco", "O Windows não deixou ligar isso neste computador.", parent=self.window)
+            self.adjust()
+
+    def start_hidden(self, tries: int = 20) -> None:
+        """Ao ligar o computador a barra do Windows pode demorar a aparecer: insiste por um minuto."""
+        self.tray_failed = False
+        self.watch_tray()
+        if self.tray is None and self.window.state() == "withdrawn":
+            if tries:
+                self.window.after(3000, lambda: self.start_hidden(tries - 1))
+            else:
+                self.window.iconify()
+
     def replay_switched(self) -> None:
         self.replay_wait = 0.0
+        self.startup_changed()
         if self.showing == "inicio":
             self.replay_changed_here()
             self.say(self.hint())
@@ -2027,7 +2073,7 @@ class Foco:
 SIGNAL = 0
 
 
-def only_one() -> bool:
+def only_one(hidden: bool = False) -> bool:
     """Segunda abertura só chama a janela que já existe."""
     global SIGNAL
     kernel32 = motor.kernel32
@@ -2035,8 +2081,9 @@ def only_one() -> bool:
     ctypes.set_last_error(0)
     SIGNAL = kernel32.CreateEventW(None, False, False, "ReelsStudio.Foco.Mostrar")
     if ctypes.get_last_error() == 183:  # já existe
-        user32.AllowSetForegroundWindow(-1)
-        kernel32.SetEvent(ctypes.c_void_p(SIGNAL))
+        if not hidden:
+            user32.AllowSetForegroundWindow(-1)
+            kernel32.SetEvent(ctypes.c_void_p(SIGNAL))
         return False
     return True
 
@@ -2047,10 +2094,18 @@ def main() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ReelsStudio.Foco")
     except (AttributeError, OSError):
         pass
-    if not only_one():
+    hidden = HIDDEN in sys.argv[1:]
+    if not only_one(hidden):
         return
     window = tk.Tk()
-    app = Foco(window)
+    app = Foco(window, hidden=hidden)
+    if app.values["iniciar"]:
+        start_with_windows(app.values["replay"])  # acerta o caminho se a pasta mudou de lugar
+    if hidden:
+        if app.values["replay"]:
+            app.start_hidden()
+        else:
+            app.show_window()
     import reels_update
     app.updates = reels_update.Updates(window, ROOT, app.show_update, name="Foco")
     window.mainloop()
